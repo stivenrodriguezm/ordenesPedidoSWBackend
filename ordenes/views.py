@@ -316,7 +316,7 @@ def cambiar_contrasena(request):
 
 class ReferenciaViewSet(viewsets.ModelViewSet):
     def get_permissions(self):
-        if self.action in ['create', 'update', 'partial_update', 'destroy']:
+        if self.action in ['create', 'update', 'partial_update', 'destroy', 'duplicar']:
             return [IsAuthenticated(), check_feature_permission('ADMINISTRAR_REFERENCIAS')()]
         return [IsAuthenticated()]
     queryset = Referencia.objects.select_related('proveedor').prefetch_related('categorias', 'subcategorias').all()
@@ -328,6 +328,26 @@ class ReferenciaViewSet(viewsets.ModelViewSet):
         if proveedor_id:
             queryset = queryset.filter(proveedor_id=proveedor_id)
         return queryset
+
+    # Duplicar (2026-12-03): GET dice qué se copiaría; POST crea la copia con otro proveedor o nombre.
+    # La lista de precios se copia (en borrador) solo si quien duplica puede editarla.
+    @action(detail=True, methods=['get', 'post'])
+    def duplicar(self, request, pk=None):
+        from .duplicar_referencia import duplicar, resumen
+        original = self.get_object()
+        con_precios = tiene_permiso_codigo(request, 'EDITAR_LISTA_PRECIOS')
+        if request.method == 'GET':
+            return Response({**resumen(original), 'copia_precios': con_precios})
+        valor = request.data.get('proveedor')
+        proveedor = Proveedor.objects.filter(pk=valor).first() if str(valor).isdigit() else None
+        if proveedor is None:
+            raise ValidationError({'proveedor': 'Elige el proveedor de la copia.'})
+        nueva, copiado = duplicar(original, proveedor, request.data.get('nombre'), con_precios=con_precios)
+        auditar(request.user, 'referencia.duplicada', nueva, {
+            'origen': original.pk, 'origen_nombre': original.nombre, 'origen_proveedor': original.proveedor.nombre_empresa,
+            'nombre': nueva.nombre, 'proveedor': proveedor.nombre_empresa, **copiado})
+        datos = self.get_serializer(Referencia.objects.prefetch_related('categorias', 'subcategorias').get(pk=nueva.pk)).data
+        return Response({'referencia': datos, **copiado}, status=status.HTTP_201_CREATED)
 
 class ProveedorViewSet(viewsets.ModelViewSet):
     def get_permissions(self):

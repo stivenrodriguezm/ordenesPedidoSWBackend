@@ -123,6 +123,18 @@ class ReferenciaSerializer(serializers.ModelSerializer):
     def get_subcategorias_nombres(self, obj):
         return [s.nombre for s in obj.subcategorias.all()]
 
+    # (2026-12-03) Lo ya pedido, facturado, inventariado o vendido es de su proveedor: cambiarlo aquí
+    # lo pasaría al nuevo. Para cambiar de proveedor se duplica la referencia.
+    def validate_proveedor(self, proveedor):
+        ref = self.instance
+        if ref is not None and proveedor.pk != ref.proveedor_id:
+            from .duplicar_referencia import tiene_historia
+            if tiene_historia(ref):
+                raise serializers.ValidationError(
+                    f'«{ref.nombre}» ya tiene pedidos, facturas, inventario o ventas con {ref.proveedor.nombre_empresa}. '
+                    'Para pasarla a otro proveedor usa «Duplicar»: así lo anterior no cambia.')
+        return proveedor
+
     # Subcategorías propias de cada referencia (2026-11-10): elegir del catálogo una que ya usa
     # otra referencia le crea su copia; así cambiarla aquí nunca toca otra referencia.
     def _guardar(self, validated_data, instance=None):
