@@ -94,6 +94,15 @@ class ProductosVentaTests(LottusTestCase):
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(DetallePedido.objects.get(linea_venta=self.v.lineas.get()).referencia_id, self.ref.pk)
 
+    def test_pedir_al_proveedor_muestra_la_subcategoria_que_recibe_la_op(self):
+        # (2026-11-19) Al crear pedidos desde la venta no se veía la subcategoría.
+        self.vincular_subcategorias_catalogo(self.variante.linea)
+        datos = self.guardar([self.fila(referencia=None)])
+        self.assertEqual(datos['lineas'][0]['subcategoria_nombre'], self.variante.nombre)
+        self.assertEqual(self.pedir(datos).status_code, 201)
+        detalle = DetallePedido.objects.select_related('subcategoria').get(linea_venta=self.v.lineas.get())
+        self.assertEqual(detalle.subcategoria.nombre, datos['lineas'][0]['subcategoria_nombre'])
+
     def test_lista_unificada_rechaza_otra_referencia_aunque_tenga_el_mismo_nombre(self):
         linea = self.variante.linea
         linea.referencia = self.ref
@@ -136,13 +145,11 @@ class ProductosVentaTests(LottusTestCase):
         r = self.api_asesor.post(self.url, {'revision': 0, 'lineas': [fila], 'confirmar': True}, format='json')
         self.assertEqual(r.status_code, 400)
         self.assertFalse(self.v.lineas.exists())
-        # Sin texto para el proveedor hay que marcar "No aplica" (regla 2026-10-07).
-        fila = self.fila(texto_proveedor='')
-        r = self.api_asesor.post(self.url, {'revision': 0, 'lineas': [fila]}, format='json')
-        self.assertEqual(r.status_code, 400)
-        self.assertIn('texto_proveedor', str(r.data))
-        self.assertFalse(self.v.lineas.exists())
-        d = self.guardar([self.fila(texto_proveedor='', sin_texto_proveedor=True)])
+        # (2026-12-03) Sin texto para el proveedor se guarda igual: se escribe al hacer el pedido
+        # (antes había que marcar «No aplica» para poder guardar).
+        d = self.guardar([self.fila(texto_proveedor='')])
+        self.assertEqual((d['lineas'][0]['texto_proveedor'], d['lineas'][0]['sin_texto_proveedor']), ('', False))
+        d = self.guardar([self.fila(id=d['lineas'][0]['id'], texto_proveedor='', sin_texto_proveedor=True)], revision=d['revision'])
         self.assertTrue(d['lineas'][0]['sin_texto_proveedor'])
 
     def test_revision_idempotencia_y_alcance_antes_de_cache(self):
@@ -193,9 +200,17 @@ class ProductosVentaTests(LottusTestCase):
             'fecha_esperada': '2026-10-20', 'detalles': [{'referencia': self.ref.pk, 'linea_venta': self.v.lineas.get().pk, 'cantidad': 1}]}, format='json').status_code, 400)
         self.assertEqual(DetallePedido.objects.count(), 2)
         d = self.api_asesor.get(self.url).data
+        # (2026-12-03) Bajar la cantidad de lo ya pedido se guarda con un aviso: la OP no cambia.
         fila = d['lineas'][0]; fila['cantidad'] = 1
-        self.assertEqual(self.api_asesor.post(self.url, {'revision': d['revision'], 'lineas': [fila]}, format='json').status_code, 400)
-        self.assertEqual(self.api_asesor.post(self.url, {'revision': d['revision'], 'lineas': []}, format='json').status_code, 400)
+        r = self.api_asesor.post(self.url, {'revision': d['revision'], 'lineas': [fila]}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(len(r.data['avisos']), 1)
+        self.assertIn('ya se pidieron 2 unidades', r.data['avisos'][0])
+        self.assertEqual((r.data['lineas'][0]['cantidad'], r.data['lineas'][0]['por_pedir']), (1, 0))
+        # Quitar un producto con una OP activa sí se rechaza: la OP quedaría sin producto.
+        r = self.api_asesor.post(self.url, {'revision': r.data['revision'], 'lineas': []}, format='json')
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn('Anula primero esa OP', str(r.data))
 
     def test_pedido_reintentado_devuelve_los_mismos_ids(self):
         d = self.guardar()
@@ -318,12 +333,11 @@ class ProductosVentaTests(LottusTestCase):
 
     def test_stock_asignado_no_genera_compra_y_no_duplica_unidad(self):
         item = Inventario.objects.create(id_referencia='STOCK-001', referencia=self.ref, venta=self.v)
-        fila = self.fila(inventario_origen=item.pk); fila['cantidad'] = 1
+        fila = self.fila(exhibicion=[item.pk], reposicion='no'); fila['cantidad'] = 1
         d = self.guardar([fila], cliente=self.api_admin)
         self.assertEqual(d['lineas'][0]['por_pedir'], 0)
         self.assertEqual(self.pedir(d, 1).status_code, 409)
-        fila2 = dict(fila)
-        self.assertEqual(self.api_admin.post(self.url, {'revision': 1, 'lineas': [dict(d['lineas'][0]), fila2]}, format='json').status_code, 400)
+        self.assertEqual(self.api_admin.post(self.url, {'revision': d['revision'], 'lineas': [fila, dict(fila)]}, format='json').status_code, 400)
 
     def test_catalogo_completo_paginado_sin_costos(self):
         for n in range(43):

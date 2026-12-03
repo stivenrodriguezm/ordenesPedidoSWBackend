@@ -71,13 +71,15 @@ def cargo_con_material(cargo):
     return bool(cargo.metraje_tela or cargo.decimetraje_cuero)
 
 
-def variacion_cuero(variante, base, material, grupo):
+def variacion_cuero(variante, base, grupo):
     """Lo que cambia el costo al tapizar en cuero (2026-10-27): pesos fijos o un % del costo
-    base más el cuero. Se suma antes del multiplicador; 0 en tela o sin variación."""
+    base del mueble. Se suma antes del multiplicador; 0 en tela o sin variación. Desde
+    2026-12-02 el % no se aplica al cuero: antes subía también el consumo de cuero, que ya
+    tiene su precio por grupo, y un sofá en cuero uruguayo salía hasta $1.200.000 más caro."""
     if grupo is None or grupo.tipo != 'cuero' or not variante.variacion_cuero_tipo or variante.variacion_cuero_valor is None:
         return Decimal('0')
     if variante.variacion_cuero_tipo == VarianteProducto.VARIACION_PORCENTAJE:
-        return (base + material) * variante.variacion_cuero_valor / 100
+        return base * variante.variacion_cuero_valor / 100
     return variante.variacion_cuero_valor
 
 
@@ -274,7 +276,7 @@ def costo_lista(variante, grupo=None, opcionales_ids=None, costo_base_override=N
         transportes = [(valor_costo(c.variante, opcionales_ids_set), c.cantidad) for c in comps] + [(valor_costo(variante, opcionales_ids_set), 1)]
         return (partes + cargos_fijos + cargos_opcionales - descuento_conjunto(transportes)).quantize(Decimal('0.01'))
 
-    return (base + metros_costo + variacion_cuero(variante, base, metros_costo, grupo) + cargos_fijos + cargos_opcionales).quantize(Decimal('0.01'))
+    return (base + metros_costo + variacion_cuero(variante, base, grupo) + cargos_fijos + cargos_opcionales).quantize(Decimal('0.01'))
 
 
 def validar_descuento_documento(lineas_info, descuento_total):
@@ -439,7 +441,7 @@ def calcular_precio(variante, grupo=None, opcionales_ids=None, multiplicador_gen
 
     cargos_fijos = sum((valor_cargo(c, base, grupo) for c in variante.cargos.all() if not c.opcional), Decimal('0'))
 
-    return finalizar((base + metros_costo + variacion_cuero(variante, base, metros_costo, grupo) + cargos_fijos + cargos_opcionales) * multiplicador)
+    return finalizar((base + metros_costo + variacion_cuero(variante, base, grupo) + cargos_fijos + cargos_opcionales) * multiplicador)
 
 
 MAX_UNIDADES_OPCIONAL = 9  # unidades de un mismo adicional cuando el cargo no fija su máximo

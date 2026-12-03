@@ -59,13 +59,25 @@ def pendientes(lineas):
         nombre = f'Producto {n} ({l["producto_nombre"]})'
         if not l.get('precio_lista_unitario'):
             faltan.append(f'{nombre}: falta el precio de lista.')
-        if l['por_pedir'] > 0:
+        if l['por_pedir'] > 0 and not l.get('referencia'):
+            faltan.append(f'{nombre}: elige la referencia de compra para pedirlo ({l["por_pedir"]} u.).')
+        elif l['por_pedir'] > 0:
             faltan.append(f'{nombre}: falta pedirlo al proveedor ({l["por_pedir"]} u.).')
+        # Exhibición vendida (2026-12-03): se decide si la sala se repone y, si se repone, se pide.
+        exhibicion = l.get('exhibicion') or []
+        if exhibicion and not l.get('reposicion'):
+            faltan.append(f'{nombre}: indica si se repone la exhibición.')
+        elif l.get('reposicion_por_pedir'):
+            faltan.append(f'{nombre}: falta pedir la reposición de la exhibición.')
+        if exhibicion and len(exhibicion) >= l['cantidad']:
+            continue  # todo sale de exhibición: ya tiene su tela, no se le pide nada al proveedor
         modo = l['tela_modo']
         material = 'el cuero' if l['tela_material'] == 'cuero' else 'la tela'
         if not modo:
             faltan.append(f'{nombre}: indica si lleva tela (no lleva, la incluye el proveedor o se compra aparte).')
-        elif modo != LineaVenta.TELA_NO_APLICA and not l['tela_referencia'].strip():
+        elif modo != LineaVenta.TELA_NO_APLICA and not (l['tela_referencia'].strip() and ((l.get('tela_color') or '').strip() or l.get('tela_pedidos'))):
+            # (2026-12-03) Guardar ya no lo exige: aquí se pide antes de finalizar. Si la tela ya
+            # se pidió, el color es el del pedido de tela (puede ir sin color, «Standard»).
             faltan.append(f'{nombre}: indica la referencia y el color de {material} con que se vendió.')
         if modo == LineaVenta.TELA_APARTE and not l.get('tela_sin_pedir'):  # «No pedir»: solo queda registrada
             if not l['tela_proveedor']:

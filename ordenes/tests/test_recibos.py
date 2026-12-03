@@ -109,3 +109,80 @@ class TotalesRecibosTests(LottusTestCase):
         # Con filtro de medio, el total es el de los pagos de ese medio.
         r = c.get('/api/recibos-caja/', {'medio_pago': 'Efectivo'})
         self.assertEqual(Decimal(str(r.data['totales_filtrados']['valor'])), Decimal('50'))
+
+
+class DesconfirmarPagoTests(LottusTestCase):
+    """(2026-11-26) Un administrador deshace la confirmación de un pago para corregir el recibo
+    (p. ej. quedó en la venta equivocada) y lo vuelve a confirmar; caja no se edita."""
+    def setUp(self):
+        self.admin = self.crear_usuario('admin', role='administrador')
+        self.aux = self.crear_usuario('aux', role='auxiliar')
+        self.permisos('auxiliar', ['EDITAR_RECIBO', 'APROBAR_RECIBO', 'VER_RECIBOS'])
+        self.v = self.venta(self.crear_usuario('owner'))
+        self.otra = self.venta(self.crear_usuario('otro'))
+        self.c = self.api(self.admin)
+
+    def recibo(self, metodo, valor='300'):
+        r = self.c.post('/api/recibos-caja/crear/', {'id': 4843, 'venta': self.v.id, 'pagos': [{'metodo_pago': metodo, 'valor': valor}]}, format='json')
+        self.assertEqual(r.status_code, 201, r.data)
+        pago = PagoReciboCaja.objects.get(recibo_id=4843)
+        if pago.estado == 'Pendiente':
+            self.assertEqual(self.c.patch(f'/api/recibos-caja/pagos/{pago.pk}/confirmar/', {}, format='json').status_code, 200)
+        return PagoReciboCaja.objects.get(pk=pago.pk)
+
+    def mover(self, pago):
+        """Desconfirmar → cambiar la venta → confirmar otra vez."""
+        r = self.c.patch(f'/api/recibos-caja/pagos/{pago.pk}/desconfirmar/', {'motivo': 'Quedó en la venta equivocada'}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(r.data['recibo']['pagos'][0]['estado'], 'Pendiente')
+        r = self.c.put('/api/recibos-caja/4843/editar/', {'venta': self.otra.id, 'pagos_pendientes': [
+            {'id': pago.pk, 'metodo_pago': pago.metodo_pago, 'valor': str(pago.valor)}]}, format='json')
+        self.assertEqual(r.status_code, 200, r.data)
+        self.assertEqual(self.c.patch(f'/api/recibos-caja/pagos/{pago.pk}/confirmar/', {}, format='json').status_code, 200)
+        self.v.refresh_from_db(); self.otra.refresh_from_db(); pago.refresh_from_db()
+        self.assertEqual((self.v.abono, self.v.saldo), (Decimal('0'), Decimal('1000')))
+        self.assertEqual((self.otra.abono, self.otra.saldo), (Decimal('300'), Decimal('700')))
+        self.assertEqual(pago.estado, 'Confirmado')
+        self.assertIn('Desconfirmado', pago.confirmacion)
+        self.assertIn('Quedó en la venta equivocada', pago.confirmacion)
+
+    def test_efectivo_sale_y_vuelve_a_entrar_a_caja_con_la_venta_correcta(self):
+        pago = self.recibo('Efectivo')
+        self.mover(pago)
+        movs = list(Caja.objects.order_by('id').values_list('tipo', 'valor', 'concepto', 'reversa_de_id'))
+        primero = Caja.objects.order_by('id').first()
+        self.assertEqual([(t, v, c) for t, v, c, _ in movs], [
+            ('ingreso', Decimal('300'), f'OC. {self.v.id}, RC. 4843'),
+            ('egreso', Decimal('300'), 'Reversión RC. 4843 (desconfirmado)'),
+            ('ingreso', Decimal('300'), f'OC. {self.otra.id}, RC. 4843')])
+        self.assertEqual(movs[1][3], primero.pk)
+        self.assertEqual(self.saldo_caja(), Decimal('300'))
+        # Si después se anula, se revierte el ingreso vigente (el segundo), no el ya revertido.
+        self.assertEqual(self.c.put('/api/recibos-caja/4843/anular/', {}, format='json').status_code, 200)
+        ultimo = Caja.objects.order_by('-id').first()
+        self.assertEqual((ultimo.tipo, ultimo.reversa_de_id), ('egreso', Caja.objects.filter(tipo='ingreso').order_by('-id').first().pk))
+        self.assertEqual(self.saldo_caja(), Decimal('0'))
+
+    def test_transferencia_mueve_el_abono_sin_tocar_caja(self):
+        self.mover(self.recibo('Bancolombia'))
+        self.assertEqual(Caja.objects.count(), 0)
+
+    def test_solo_administrador_y_con_motivo(self):
+        pago = self.recibo('Bancolombia')
+        r = self.api(self.aux).patch(f'/api/recibos-caja/pagos/{pago.pk}/desconfirmar/', {'motivo': 'x'}, format='json')
+        self.assertEqual(r.status_code, 403)
+        self.assertEqual(self.c.patch(f'/api/recibos-caja/pagos/{pago.pk}/desconfirmar/', {'motivo': ' '}, format='json').status_code, 400)
+        pago.refresh_from_db(); self.v.refresh_from_db()
+        self.assertEqual((pago.estado, self.v.abono), ('Confirmado', Decimal('300')))
+
+    def test_sin_efectivo_en_caja_no_cambia_nada(self):
+        pago = self.recibo('Efectivo')
+        from ordenes.servicios import registrar_movimiento_caja
+        from django.db import transaction
+        with transaction.atomic():
+            registrar_movimiento_caja(self.admin, 'egreso', Decimal('250'), 'Pago a proveedor')
+        r = self.c.patch(f'/api/recibos-caja/pagos/{pago.pk}/desconfirmar/', {'motivo': 'Error'}, format='json')
+        self.assertEqual(r.status_code, 400, r.data)
+        self.assertIn('Saldo insuficiente', str(r.data))
+        pago.refresh_from_db(); self.v.refresh_from_db()
+        self.assertEqual((pago.estado, self.v.abono, self.saldo_caja()), ('Confirmado', Decimal('300'), Decimal('50')))

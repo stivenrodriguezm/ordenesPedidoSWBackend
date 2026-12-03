@@ -79,8 +79,13 @@ class CargosPorcentajeYCueroTests(LottusTestCase):
         self.assertEqual(calcular_precio(self.fresco(), self.cuero), Decimal('2300000'))
         r = self.c.patch(url, {'variacion_cuero_tipo': 'porcentaje', 'variacion_cuero_valor': '10'}, format='json')
         self.assertEqual(r.status_code, 200, r.data)
-        # 10% de (1.000.000 + 100.000) = 110.000 de costo más
-        self.assertEqual(calcular_precio(self.fresco(), self.cuero), Decimal('2420000'))
+        # El % sube solo el mueble, no el cuero: 10% de 1.000.000 = 100.000 de costo más
+        # → (1.000.000 + 100 dm × 1.000 + 100.000) × 2
+        self.assertEqual(calcular_precio(self.fresco(), self.cuero), Decimal('2400000'))
+        self.assertEqual(costo_lista(self.fresco(), self.cuero), Decimal('1200000'))
+        # Más consumo de cuero no agranda la variación: 200 dm → (1.000.000 + 200.000 + 100.000) × 2
+        VarianteProducto.objects.filter(pk=self.sofa.pk).update(decimetraje_cuero=200)
+        self.assertEqual(calcular_precio(self.fresco(), self.cuero), Decimal('2600000'))
         self.assertEqual(self.c.patch(url, {'variacion_cuero_tipo': 'pesos', 'variacion_cuero_valor': '10.5'}, format='json').status_code, 400)
         self.assertEqual(self.c.patch(url, {'variacion_cuero_tipo': ''}, format='json').data['variacion_cuero_valor'], None)
 

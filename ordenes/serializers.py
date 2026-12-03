@@ -399,7 +399,7 @@ class OrdenPedidoSerializer(SinCostoSinPermisoMixin, serializers.ModelSerializer
                 raise serializers.ValidationError('Confirma los productos antes de pedirlos.')
             cantidades[linea.pk] = cantidades.get(linea.pk, 0) + d['cantidad']
             pedidas = sum(linea.detalles.exclude(orden__estado='anulado').values_list('cantidad', flat=True))
-            if linea.inventario_origen_id or pedidas + cantidades[linea.pk] > linea.cantidad:
+            if pedidas + cantidades[linea.pk] + linea.unidades_stock.count() > linea.cantidad:
                 raise serializers.ValidationError('La cantidad supera las unidades de venta pendientes de pedir.')
             if linea.referencia_id and linea.referencia_id != d['referencia'].pk:
                 raise serializers.ValidationError('La referencia no coincide con la línea de venta.')
@@ -442,7 +442,7 @@ class LineaVentaSerializer(SinMargenSinPermisoMixin, serializers.ModelSerializer
             'precio_unitario', 'descuento', 'subtotal', 'costo_estimado', 'margen',
             'fecha_compromiso', 'estado_entrega', 'opcionales', 'notas', 'created_at',
             'precio_lista_unitario', 'grupo_catalogo', 'texto_cliente', 'texto_proveedor', 'sin_texto_proveedor',
-            'adicionales', 'motivo_precio', 'inventario_origen',
+            'adicionales', 'motivo_precio', 'reposicion', 'reposicion_texto',
             'tipo', 'tela_modo', 'tela_material', 'tela_referencia', 'tela_color', 'tela_proveedor', 'tela_cantidad',
             'tela_grupo', 'tela_costo', 'tela_sin_pedir', 'conjunto', 'conjunto_nombre', 'conjunto_cantidad',
         ]

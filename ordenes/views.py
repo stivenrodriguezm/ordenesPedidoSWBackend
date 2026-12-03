@@ -1960,10 +1960,9 @@ def anular_recibo_caja(request, recibo_id):
         if pago.estado == 'Confirmado':
             Venta.objects.filter(pk=recibo.venta_id).update(abono=F('abono') - pago.valor, saldo=F('saldo') + pago.valor)
             if pago.metodo_pago == 'Efectivo':
-                original = pago.movimientos_caja.filter(tipo='ingreso', reversa_de__isnull=True).first()
                 registrar_movimiento_caja(
                     request.user, 'egreso', pago.valor, f"Reversión RC. {recibo.id} (anulado)",
-                    pago_recibo=pago, reversa_de=original,
+                    pago_recibo=pago, reversa_de=_ingreso_vigente(pago),
                 )
 
         pago.estado = 'Anulado'
@@ -1975,13 +1974,22 @@ def anular_recibo_caja(request, recibo_id):
     return Response(ReciboCajaSerializer(recibo_actualizado).data, status=status.HTTP_200_OK)
 
 
+def _ingreso_vigente(pago):
+    """Ingreso de caja vigente de un pago en efectivo: el último que no se ha revertido
+    (un pago desconfirmado y vuelto a confirmar tiene más de uno)."""
+    return (pago.movimientos_caja.filter(tipo='ingreso', reversa_de__isnull=True, reversiones__isnull=True)
+            .order_by('-id').first())
+
+
 def _aplicar_confirmacion_pago(request, pago, fecha_str, nombre):
     """Función única de confirmación (P03-04, H09): transición condicional
     Pendiente→Confirmado, un solo abono a la venta y, si el medio vigente es
     Efectivo, exactamente un ingreso de caja vinculado al pago. Devuelve False
     si otra petición ya lo confirmó (no repite efectos)."""
+    texto = f"Confirmado el {fecha_str} por {nombre}"
+    # Un pago desconfirmado conserva su historia: se agrega la nueva confirmación.
     cambiadas = PagoReciboCaja.objects.filter(pk=pago.pk, estado='Pendiente').update(
-        estado='Confirmado', confirmacion=f"Confirmado el {fecha_str} por {nombre}",
+        estado='Confirmado', confirmacion=f"{pago.confirmacion} | {texto}" if pago.confirmacion else texto,
         confirmado_por=request.user, fecha_confirmacion=timezone.now(),
     )
     if not cambiadas:
@@ -2194,6 +2202,48 @@ def confirmar_pago_recibo(request, pago_id):
         status=status.HTTP_200_OK
     )
 
+
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated])
+@transaction.atomic
+def desconfirmar_pago_recibo(request, pago_id):
+    """(2026-11-26) Solo el rol administrador: deshace la confirmación de un pago para
+    corregir un error humano (p. ej. el recibo quedó en otra venta). Revierte el abono de
+    la venta y, si era en efectivo, saca de caja lo que entró con un egreso compensatorio
+    que referencia el ingreso original (caja no se edita). El pago vuelve a Pendiente: se
+    corrige el recibo y se confirma otra vez. Si la caja no tiene el efectivo, no cambia nada."""
+    if getattr(request.user, 'role', None) != 'administrador':
+        return Response({"error": "Solo un usuario con rol administrador puede desconfirmar un pago."}, status=status.HTTP_403_FORBIDDEN)
+    motivo = str(request.data.get('motivo') or '').strip()
+    if not motivo:
+        return Response({"error": "Escribe el motivo por el que se desconfirma el pago."}, status=status.HTTP_400_BAD_REQUEST)
+    pago = PagoReciboCaja.objects.select_for_update().select_related('recibo__venta').filter(id=pago_id).first()
+    if pago is None:
+        return Response({"error": "Pago no encontrado."}, status=status.HTTP_404_NOT_FOUND)
+    if pago.estado != 'Confirmado':
+        return Response({"error": "Solo se puede desconfirmar un pago confirmado."}, status=status.HTTP_400_BAD_REQUEST)
+
+    recibo = pago.recibo
+    Venta.objects.filter(pk=recibo.venta_id).update(abono=F('abono') - pago.valor, saldo=F('saldo') + pago.valor)
+    if pago.metodo_pago == 'Efectivo':
+        registrar_movimiento_caja(
+            request.user, 'egreso', pago.valor, f"Reversión RC. {recibo.id} (desconfirmado)",
+            pago_recibo=pago, reversa_de=_ingreso_vigente(pago),
+        )
+    nombre = request.user.first_name or request.user.username
+    texto = f"Desconfirmado el {business_time.hoy().strftime('%d-%b-%Y').lower()} por {nombre}: {motivo[:500]}"
+    pago.estado = 'Pendiente'
+    pago.confirmacion = f"{pago.confirmacion} | {texto}" if pago.confirmacion else texto
+    pago.confirmado_por = None
+    pago.fecha_confirmacion = None
+    pago.save(update_fields=['estado', 'confirmacion', 'confirmado_por', 'fecha_confirmacion'])
+    auditar(request.user, 'recibo.pago_desconfirmado', recibo, {
+        'pago': pago.id, 'metodo': pago.metodo_pago, 'valor': pago.valor, 'venta': recibo.venta_id, 'motivo': motivo})
+
+    recibo = ReciboCaja.objects.select_related('venta').prefetch_related('pagos').get(pk=recibo.pk)
+    return Response({"message": "Pago desconfirmado: ya puedes corregir el recibo y volver a confirmarlo.",
+                     "recibo": ReciboCajaSerializer(recibo).data}, status=status.HTTP_200_OK)
 
 
 from itertools import chain

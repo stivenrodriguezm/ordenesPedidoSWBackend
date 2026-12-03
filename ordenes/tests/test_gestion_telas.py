@@ -42,13 +42,21 @@ class GestionYTelasTests(LottusTestCase):
         self.assertEqual(r.status_code, 400, r.data)
         return set(r.data['lineas'][0])
 
-    def test_no_guarda_un_producto_con_la_tela_incompleta_y_dice_que_falta(self):
-        self.assertEqual(self.rechazo([self.fila(tela_modo='')]), {'tela_modo'})
-        self.assertEqual(self.rechazo([self.fila(tela_referencia='', tela_color='')]), {'tela_referencia', 'tela_color'})
-        self.assertEqual(self.rechazo([self.tela_aparte(tela_proveedor=None)]), {'tela_proveedor'})
-        # El texto para el cliente y la remisión es opcional (2026-10-15).
-        self.assertEqual(self.rechazo([self.fila(texto_cliente='', texto_proveedor='')]), {'texto_proveedor'})
-        d = self.guardar([self.tela_aparte()])
+    def test_guarda_un_producto_con_la_tela_incompleta_y_la_gestion_dice_que_falta(self):
+        # (2026-12-03) Lo incompleto ya no impide guardar ni pedir lo que esté listo: la gestión
+        # lo lista y no se finaliza hasta completarlo.
+        def pendientes(fila):
+            d = self.guardar([fila], revision=self.api_asesor.get(self.url).data['revision'])
+            return ' '.join(d['gestion']['pendientes'])
+        self.assertIn('indica si lleva tela', pendientes(self.fila(tela_modo='')))
+        self.assertIn('indica la referencia y el color de la tela', pendientes(self.fila(tela_referencia='', tela_color='')))
+        self.assertIn('indica la referencia y el color de la tela', pendientes(self.fila(tela_color='')))
+        self.assertIn('elige el proveedor de la tela', pendientes(self.tela_aparte(tela_proveedor=None)))
+        # El texto para el proveedor se escribe al pedir (Preparar pedido); el del cliente es opcional.
+        self.assertEqual(self.guardar([self.fila(texto_cliente='', texto_proveedor='')],
+                                      revision=self.api_asesor.get(self.url).data['revision'])['lineas'][0]['texto_proveedor'], '')
+        LineaVenta.objects.filter(venta=self.v).delete()
+        d = self.guardar([self.tela_aparte()], revision=self.api_asesor.get(self.url).data['revision'])
         linea = d['lineas'][0]
         self.assertEqual(Decimal(linea['tela_cantidad']), Decimal(4))  # 2 m por unidad × 2 unidades
         self.assertEqual((linea['tela_material'], linea['tela_unidad']), ('tela', 'm'))
@@ -76,11 +84,13 @@ class GestionYTelasTests(LottusTestCase):
 
     def test_cuero_en_decimetros_sin_cantidad_sugerida(self):
         cuero = dict(tela_material='cuero', tela_referencia='Nappa', tela_color='Miel')
-        # Sin grupo de cuero: falta el grupo y la cantidad; el costo no se pide.
-        self.assertEqual(self.rechazo([self.tela_aparte(**cuero)]), {'tela_cantidad', 'tela_grupo'})
+        # Sin grupo de cuero ni cantidad se guarda igual (2026-12-03): la cantidad se pone al
+        # pedir el cuero y el costo no se pide.
+        sin_datos = self.guardar([self.tela_aparte(**cuero)])['lineas'][0]
+        self.assertEqual((sin_datos['tela_grupo'], sin_datos['tela_cantidad'], sin_datos['tela_unidad']), (None, None, 'dm'))
+        LineaVenta.objects.filter(venta=self.v).delete()
         grupo = GrupoTela.objects.create(nombre='Cuero importado', tipo='cuero', precio_por_metro=3500)
-        self.assertEqual(self.rechazo([self.tela_aparte(tela_grupo=grupo.pk, **cuero)]), {'tela_cantidad'})
-        d = self.guardar([self.tela_aparte(tela_cantidad='1200', tela_grupo=grupo.pk, **cuero)])
+        d = self.guardar([self.tela_aparte(tela_cantidad='1200', tela_grupo=grupo.pk, **cuero)], revision=self.api_asesor.get(self.url).data['revision'])
         linea = d['lineas'][0]
         self.assertEqual((linea['tela_material'], linea['tela_unidad'], Decimal(linea['tela_cantidad'])), ('cuero', 'dm', Decimal(1200)))
         # El costo por decímetro sale del grupo de la lista de precios.

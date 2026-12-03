@@ -207,8 +207,17 @@ class LineaVenta(models.Model):
     adicionales = models.JSONField(default=list, blank=True)
     precio_snapshot = models.JSONField(default=dict, blank=True)
     motivo_precio = models.CharField(max_length=1000, blank=True, default='')
+    # En desuso desde 2026-12-03 (una sola unidad por producto): las unidades que se entregan sin
+    # pedirlas al proveedor están en Inventario.linea_venta («unidades_stock»), varias por producto.
     inventario_origen = models.OneToOneField('suministros.Inventario', on_delete=models.PROTECT,
                                            null=True, blank=True, related_name='linea_venta_origen')
+    # Exhibición vendida (2026-12-03): si la sala se repone, cómo (otra tela o color; vacío = igual a
+    # la vendida) y la línea de la orden de exhibición con que se pidió. «Más adelante» no la pide aún.
+    REPOSICION_SIN_DEFINIR, REPOSICION_NO, REPOSICION_PEDIR, REPOSICION_DESPUES = '', 'no', 'pedir', 'despues'
+    REPOSICION_CHOICES = [('', 'Sin definir'), ('no', 'No se repone'), ('pedir', 'Se repone'), ('despues', 'Se repone más adelante')]
+    reposicion = models.CharField(max_length=10, choices=REPOSICION_CHOICES, blank=True, default='')
+    reposicion_texto = models.CharField(max_length=500, blank=True, default='')
+    reposicion_detalle = models.ForeignKey('DetallePedido', on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     fecha_compromiso = models.DateField(null=True, blank=True, verbose_name="Fecha de Compromiso de Entrega")
     estado_entrega = models.CharField(max_length=30, choices=ESTADO_ENTREGA_CHOICES, default='pendiente', db_index=True)
     opcionales = models.JSONField(default=list, blank=True, verbose_name="Opcionales")

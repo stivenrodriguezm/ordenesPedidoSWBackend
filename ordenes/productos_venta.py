@@ -46,7 +46,7 @@ from rest_framework.response import Response
 
 from listaprecios import cache_catalogo, decorativos as deco, transportes
 from listaprecios.models import CargoVariante, ComponenteJuego, GrupoTela, VarianteProducto
-from listaprecios.decorativos import calcular_incluidos, da_decorativos, es_decorativo
+from listaprecios.decorativos import SLUG_LINEA as SLUG_DECORATIVOS, calcular_incluidos, da_decorativos, es_decorativo
 from listaprecios.transportes import calcular_compartidos
 from listaprecios.services import (PREFETCH_JUEGOS, calcular_precio, componentes_de, costo_lista, metraje_total,
                                    multiplicador_efectivo, obtener_multiplicador_general, resumen_componentes, usa_tela, grupo_aplicable,
@@ -121,7 +121,12 @@ class LineaEntrada(serializers.Serializer):
     sin_texto_proveedor = serializers.BooleanField(default=False)
     especificaciones = serializers.CharField(max_length=10000, allow_blank=True, default='')
     fecha_compromiso = serializers.DateField(allow_null=True, default=None)
-    inventario_origen = serializers.CharField(max_length=50, allow_blank=True, allow_null=True, default=None)
+    # Exhibición vendida (2026-12-03): las unidades de exhibición que se entregan con este producto
+    # sin pedirlo al proveedor, y si la sala se repone. Sin estas claves (una pantalla anterior) se
+    # conserva lo que el producto ya tenía.
+    exhibicion = serializers.ListField(child=serializers.CharField(max_length=50), max_length=1000, required=False)
+    reposicion = serializers.ChoiceField(choices=[c for c, _ in LineaVenta.REPOSICION_CHOICES], allow_blank=True, required=False)
+    reposicion_texto = serializers.CharField(max_length=500, allow_blank=True, required=False)
     tela_modo = serializers.ChoiceField(choices=[c for c, _ in LineaVenta.TELA_MODO_CHOICES], allow_blank=True, default='')
     tela_material = serializers.ChoiceField(choices=['', 'tela', 'cuero'], allow_blank=True, default='')
     tela_referencia = serializers.CharField(max_length=255, allow_blank=True, default='')
@@ -168,9 +173,9 @@ class DesgloseEntrada(serializers.Serializer):
     def validate_lineas(self, lineas):
         if len(lineas) > 300:
             raise ValidationError('Máximo 300 líneas por venta; usa cantidades para productos idénticos.')
-        unidades = [d['inventario_origen'] for d in lineas if d.get('inventario_origen')]
+        unidades = [u for d in lineas for u in d.get('exhibicion') or []]
         if len(unidades) != len(set(unidades)):
-            raise ValidationError('Una unidad de stock está repetida.')
+            raise ValidationError('Una unidad de exhibición está en dos productos.')
         ids = [d['id'] for d in lineas if d.get('id')]
         if len(ids) != len(set(ids)):
             raise ValidationError('Una línea está repetida.')
@@ -288,8 +293,8 @@ def preparar_adicional(d, anterior):
         raise ValidationError(faltan)
     if abs(valor) > Decimal('9999999999.99'):
         raise ValidationError({'precio_lista_override': 'El valor supera el límite permitido.'})
-    if anterior and (anterior.detalles.exists() or anterior.inventario_origen_id or tela_pedida(anterior)):
-        raise ValidationError('Este producto ya tiene pedidos; no se puede convertir en servicio o ajuste.')
+    if anterior and (anterior.detalles.exists() or anterior.unidades_stock.exists() or tela_pedida(anterior)):
+        raise ValidationError('Este producto ya tiene pedidos o una unidad de exhibición; no se puede convertir en servicio o ajuste.')
     cantidad = d['cantidad'] if tipo == LineaVenta.TIPO_ARTICULO else 1
     valor = dinero(valor)
     return {'tipo': tipo, 'producto_nombre': descripcion[:255], 'variante': None, 'variante_nombre': '', 'categoria_nombre': '',
@@ -302,7 +307,7 @@ def preparar_adicional(d, anterior):
                                 **({'cobrado': str(dinero(cobrado)), 'porcentaje': str(BOLD_PORCENTAJE)} if tipo == LineaVenta.TIPO_BOLD else {})},
             'texto_cliente': d['texto_cliente'].strip() or (descripcion if tipo == LineaVenta.TIPO_ARTICULO else ''),
             'texto_proveedor': '', 'sin_texto_proveedor': True, 'especificaciones': '', 'fecha_compromiso': None,
-            'inventario_origen_id': None, 'tela_modo': LineaVenta.TELA_NO_APLICA, 'tela_material': '', 'tela_referencia': '',
+            'inventario_origen_id': None, 'reposicion': '', 'reposicion_texto': '', '_unidades': [], 'tela_modo': LineaVenta.TELA_NO_APLICA, 'tela_material': '', 'tela_referencia': '',
             'tela_color': '', 'tela_proveedor': None, 'tela_cantidad': None, 'tela_grupo': None, 'tela_costo': None, 'tela_sin_pedir': False,
             'conjunto': d['conjunto'] if juego else '', 'conjunto_nombre': d['conjunto_nombre'].strip()[:150] if juego and d['conjunto'] else '',
             'conjunto_cantidad': d['conjunto_cantidad'] if juego and d['conjunto'] else 1}
@@ -447,17 +452,11 @@ def preparar_linea(request, venta, d, anterior=None, completo=True):
     if (v and v.linea.referencia_id and d['referencia'] and d['referencia'].pk != v.linea.referencia_id
             and not (conservar and anterior.referencia_id == d['referencia'].pk)):
         raise ValidationError({'referencia': 'La referencia de compra debe ser la del producto seleccionado en la lista de precios.'})
-    if completo:
-        faltan = {}
-        if not d['referencia'] and not d['inventario_origen']:
-            faltan['referencia'] = 'Elige la referencia de compra (proveedor) de este producto.'
-        if not d['texto_proveedor'].strip() and not d['sin_texto_proveedor'] and not d['inventario_origen']:
-            faltan['texto_proveedor'] = 'Escribe el texto para el proveedor o marca "No aplica".'
-        # El texto para el cliente y la remisión es opcional (sin él, va el nombre del producto).
-        if d['conjunto'] and not d['conjunto_nombre'].strip():
-            faltan['conjunto_nombre'] = 'Ponle nombre al conjunto (p. ej. «Comedor 6 puestos»).'
-        if faltan:
-            raise ValidationError(faltan)
+    # (2026-12-03) Los datos para pedir (referencia de compra, textos, tela) ya no impiden guardar:
+    # se pide lo que esté listo y la gestión no se finaliza hasta completarlos (gestion_venta.pendientes).
+    # El nombre del conjunto sí: viene de la lista de precios y lo muestran la venta y la remisión.
+    if completo and d['conjunto'] and not d['conjunto_nombre'].strip():
+        raise ValidationError({'conjunto_nombre': 'Ponle nombre al conjunto (p. ej. «Comedor 6 puestos»).'})
     precio = d.get('precio_unitario', anterior.precio_unitario if anterior else lista)
     subtotal = dinero(precio * d['cantidad'] - d['descuento'])
     if subtotal < 0 or subtotal > Decimal('9999999999.99'):
@@ -465,7 +464,8 @@ def preparar_linea(request, venta, d, anterior=None, completo=True):
     campos = {k: d[k] for k in ('variante', 'referencia', 'grupo_catalogo', 'cantidad', 'descuento',
                                'motivo_precio', 'texto_cliente', 'texto_proveedor', 'sin_texto_proveedor',
                                'especificaciones', 'fecha_compromiso')}
-    campos.update(preparar_tela(d, v, anterior, completo), tipo=LineaVenta.TIPO_PRODUCTO,
+    avisos = []
+    campos.update(preparar_tela(d, v, anterior, completo, avisos), tipo=LineaVenta.TIPO_PRODUCTO,
                   conjunto=d['conjunto'], conjunto_nombre=d['conjunto_nombre'].strip()[:150] if d['conjunto'] else '',
                   conjunto_cantidad=d['conjunto_cantidad'] if d['conjunto'] else 1)
     from listaprecios.referencias import categoria_variante, nombre_linea
@@ -474,27 +474,130 @@ def preparar_linea(request, venta, d, anterior=None, completo=True):
                   categoria_nombre=categoria.nombre if categoria else '', grupo_tela=grupo.nombre if grupo else '',
                   opcionales=d['opcionales'], adicionales=[{k: str(val) for k, val in a.items()} for a in d['adicionales']],
                   precio_lista_unitario=lista, precio_unitario=precio, subtotal=subtotal,
-                  costo_estimado=costo, precio_snapshot=snapshot, inventario_origen_id=d['inventario_origen'] or None)
-    if anterior and (anterior.detalles.exists() or anterior.inventario_origen_id):
-        for campo in ('variante', 'referencia', 'grupo_catalogo'):
-            if getattr(anterior, f'{campo}_id') != (d[campo].pk if d[campo] else None):
-                raise ValidationError('Este producto ya tiene operaciones. Conserva su identidad y agrega otra línea para un producto diferente.')
-        if anterior.inventario_origen_id != campos['inventario_origen_id']:
-            raise ValidationError('Una unidad vinculada se cambia desde Inventario antes de corregir el desglose.')
-        comprometida = anterior.detalles.exclude(orden__estado='anulado').aggregate(n=Sum('cantidad'))['n'] or 0
-        if d['cantidad'] < comprometida:
-            raise ValidationError(f'Ya se pidieron {comprometida} unidades; no puedes reducir la cantidad por debajo de ese valor.')
-    if campos['inventario_origen_id']:
-        from suministros.models import Inventario
-        exigir(request, 'VER_INVENTARIO')
-        item = get_object_or_404(Inventario.objects.select_for_update(), pk=campos['inventario_origen_id'])
-        if d['cantidad'] != 1 or item.venta_id != venta.pk or item.detalle_pedido_id:
-            raise ValidationError('Elige una unidad de stock ya asignada a esta venta, sin pedido asociado y con cantidad 1.')
-        if item.referencia_id != (d['referencia'].pk if d['referencia'] else None):
-            raise ValidationError('La referencia debe coincidir con la unidad de inventario.')
-        if LineaVenta.objects.filter(inventario_origen=item).exclude(pk=anterior.pk if anterior else None).exists():
-            raise ValidationError('Esta unidad ya está vinculada a otra línea.')
+                  costo_estimado=costo, precio_snapshot=snapshot, inventario_origen_id=None)
+    campos.update(exhibicion_de(venta, d, anterior, completo, avisos))
+    if anterior and anterior.detalles.exists():
+        cambia = [c for c in ('variante', 'referencia', 'grupo_catalogo') if getattr(anterior, f'{c}_id') != (d[c].pk if d[c] else None)]
+        # (2026-12-03) Lo ya pedido avisa, no bloquea: la OP no cambia y el asesor le avisa al
+        # proveedor (o la anula). Solo al guardar y solo si el dato cambió: el cálculo del precio
+        # en vivo manda cantidad 1 y antes fallaba en productos con varias unidades pedidas.
+        pedidos = list(anterior.detalles.exclude(orden__estado='anulado').values_list('orden_id', 'cantidad'))
+        comprometida = sum(n for _, n in pedidos)
+        ops = ', '.join(sorted({str(o) for o, _ in pedidos}))
+        if completo and pedidos and set(cambia) & {'variante', 'referencia'}:
+            avisos.append(f'ya se pidió en la OP {ops} y le cambiaste el producto o la referencia. La OP no cambia: si el producto es otro, anúlala para poder pedir el nuevo.')
+        elif completo and pedidos and 'grupo_catalogo' in cambia:
+            avisos.append(f'ya se pidió en la OP {ops} y le cambiaste el grupo de tela. Avísale al proveedor.')
+        if completo and d['cantidad'] < comprometida and d['cantidad'] != anterior.cantidad:
+            avisos.append(f'ya se pidieron {comprometida} unidades (OP {ops}) y ahora quedan {d["cantidad"]}. Ajusta la OP con el proveedor.')
+    if avisos:
+        campos['_avisos'] = avisos
     return campos
+
+
+# --- Exhibición vendida (2026-12-03) ---------------------------------------------------------
+# A veces se vende la pieza de exhibición: el producto la lleva (una o varias unidades) y no se
+# pide al proveedor; lo demás de la cantidad sí. La sala se repone (con otra tela o color, si se
+# quiere), no se repone o se repone más adelante; la reposición es una orden de exhibición.
+# La unidad sigue en exhibición, ya de la venta, hasta que sale en su remisión.
+EN_ENTREGA = ('por_despachar', 'despachado', 'entregado', 'devuelto_proveedor')
+
+
+def libre_para(unidad, venta):
+    """La unidad se puede vender con un producto de esta venta: está en exhibición sin venta (o
+    ya es de esta venta sin venir de un pedido) y no va en una remisión."""
+    if unidad.linea_venta_id or unidad.detalle_pedido_id or unidad.pedido_id or unidad.disponibilidad in EN_ENTREGA:
+        return False
+    return unidad.venta_id == venta.pk or (unidad.venta_id is None and unidad.disponibilidad == 'exhibicion')
+
+
+def tela_unidad(unidad):
+    telas = [' '.join(x for x in (t.referencia, t.color) if x) for t in unidad.telas_cueros.all()]
+    telas = [t for t in telas if t] or [' '.join(x for x in (unidad.tela_referencia, unidad.tela_color) if x)]
+    return ' · '.join(t for t in telas if t)
+
+
+def unidad_exhibicion(unidad):
+    return {'id': unidad.pk, 'referencia_nombre': unidad.referencia.nombre if unidad.referencia_id else '',
+            'subcategoria_nombre': unidad.subcategoria.nombre if unidad.subcategoria_id else '',
+            'variacion': unidad.variacion or '', 'tela': tela_unidad(unidad),
+            'zona_nombre': unidad.zona.nombre if unidad.zona_id else '', 'disponibilidad': unidad.disponibilidad,
+            'disponibilidad_nombre': unidad.get_disponibilidad_display(), 'estado_fisico_nombre': unidad.get_estado_fisico_display(),
+            'imagen': unidad.imagen or ''}
+
+
+def exhibicion_de(venta, d, anterior, completo, avisos):
+    """Unidades de exhibición del producto y su reposición. Sin la clave `exhibicion` (una pantalla
+    anterior) conserva lo que tenía. El precio en vivo no revisa nada: se valida al guardar."""
+    from suministros.models import Inventario
+    actuales = list(anterior.unidades_stock.values_list('pk', flat=True)) if anterior else []
+    ids = list(dict.fromkeys(d['exhibicion'])) if 'exhibicion' in d else actuales
+    reposicion = d.get('reposicion', anterior.reposicion if anterior else '')
+    texto = d.get('reposicion_texto', anterior.reposicion_texto if anterior else '').strip()[:500]
+    if not ids:
+        reposicion, texto = '', ''
+    if completo:
+        if len(ids) > d['cantidad']:
+            raise ValidationError({'exhibicion': f'Elegiste {len(ids)} unidades de exhibición y se venden {d["cantidad"]}.'})
+        unidades = {u.pk: u for u in Inventario.objects.select_for_update().filter(pk__in=set(ids) | set(actuales))}
+        for pk in ids:
+            if pk not in actuales and (pk not in unidades or not libre_para(unidades[pk], venta)):
+                raise ValidationError({'exhibicion': f'La unidad {pk} ya no está libre en exhibición: elige otra.'})
+        for pk in actuales:
+            if pk not in ids and unidades[pk].disponibilidad in EN_ENTREGA:
+                raise ValidationError({'exhibicion': f'La unidad {pk} ya va en una remisión o se entregó: no se puede quitar de la venta.'})
+        op = reposicion_activa(anterior)
+        if op and (reposicion != LineaVenta.REPOSICION_PEDIR or len(ids) < len(actuales)):
+            avisos.append(f'la reposición de la exhibición ya se pidió en la OP {op.orden_id}. La OP no cambia: si ya no se repone igual, anúlala o ajústala con el proveedor.')
+    return {'_unidades': ids, 'reposicion': reposicion, 'reposicion_texto': texto}
+
+
+def reposicion_activa(linea):
+    """Línea de la orden de exhibición con que se repuso la sala (una orden anulada no cuenta)."""
+    det = linea.reposicion_detalle if linea and linea.reposicion_detalle_id else None
+    return det if det and det.orden.estado != 'anulado' else None
+
+
+def asignar_unidades(request, venta, linea, ids):
+    """Al venderla, la unidad queda de la venta y sigue en exhibición hasta su remisión; al quitarla
+    del producto vuelve a estar libre en exhibición. Cada cambio deja su movimiento de inventario."""
+    from suministros import movimientos
+    from suministros.models import Inventario
+    documento = f'venta:{venta.pk}'
+    for u in Inventario.objects.select_for_update().filter(linea_venta=linea).exclude(pk__in=ids):
+        antes = movimientos.foto(u)
+        u.linea_venta = None
+        if u.venta_id == venta.pk and not u.pedido_id:
+            u.venta = None
+            if u.disponibilidad == 'cliente':
+                u.disponibilidad = 'exhibicion'
+        Inventario.objects.filter(pk=u.pk).update(linea_venta=None, venta=u.venta, disponibilidad=u.disponibilidad)
+        movimientos.registrar(u, antes, 'libre_exhibicion', request.user, f'Ya no se entrega con {linea.producto_nombre} (venta {venta.pk}).', documento, siempre=True)
+    for u in Inventario.objects.select_for_update().filter(pk__in=ids, linea_venta__isnull=True):
+        antes = movimientos.foto(u)
+        u.linea_venta, u.venta = linea, venta
+        Inventario.objects.filter(pk=u.pk).update(linea_venta=linea, venta=venta)
+        movimientos.registrar(u, antes, 'venta_exhibicion', request.user,
+                              f'Se vendió con {linea.producto_nombre} (venta {venta.pk}); sigue en exhibición hasta su remisión.', documento, siempre=True)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def exhibicion_disponible(request, venta_id):
+    """Unidades de exhibición libres para venderlas con un producto: las de la referencia del
+    producto o, con `q`, las que coincidan por código, referencia, subcategoría o variación."""
+    venta = visible(request, venta_id)
+    exigir(request, 'EDITAR_PRODUCTOS_VENTA', 'EDITAR_VENTA')
+    from suministros.models import Inventario
+    q = request.query_params.get('q', '').strip()[:100]
+    qs = (Inventario.objects.filter(linea_venta__isnull=True, detalle_pedido__isnull=True, pedido__isnull=True)
+          .filter(Q(venta__isnull=True, disponibilidad='exhibicion') | Q(venta=venta)).exclude(disponibilidad__in=EN_ENTREGA)
+          .select_related('referencia', 'subcategoria', 'zona').prefetch_related('telas_cueros'))
+    if q:
+        qs = qs.filter(Q(id_referencia__icontains=q) | Q(referencia__nombre__icontains=q) | Q(subcategoria__nombre__icontains=q) | Q(variacion__icontains=q))
+    elif request.query_params.get('referencia'):
+        qs = qs.filter(referencia_id=serializers.IntegerField(min_value=1).run_validation(request.query_params['referencia']))
+    return Response({'results': [unidad_exhibicion(u) for u in qs.order_by('referencia__nombre', 'id_referencia')[:30]]})
 
 
 def como_se_vendio(preparadas):
@@ -628,7 +731,7 @@ def repartir(valor_total, items):
 CAMPOS_TELA = ('tela_modo', 'tela_material', 'tela_referencia', 'tela_color', 'tela_proveedor', 'tela_cantidad')
 
 
-def preparar_tela(d, v, anterior, completo=True):
+def preparar_tela(d, v, anterior, completo=True, avisos=None):
     modo = d['tela_modo'] or (LineaVenta.TELA_NO_APLICA if v and not usa_tela(v) else '')
     referencia, color = d['tela_referencia'].strip(), d['tela_color'].strip()
     material, proveedor, cantidad = d['tela_material'], d['tela_proveedor'], d['tela_cantidad']
@@ -661,34 +764,32 @@ def preparar_tela(d, v, anterior, completo=True):
     pedida = bool(anterior and tela_pedida(anterior))
     # «No pedir» (2026-11-04): se compra aparte, pero no desde la venta; queda guardada con qué tela fue.
     sin_pedir = modo == LineaVenta.TELA_APARTE and d['tela_sin_pedir'] and not pedida
-    if completo:
-        faltan = {}
-        if not modo:
-            faltan['tela_modo'] = 'Indica si el producto lleva tela.'
-        elif modo != LineaVenta.TELA_NO_APLICA:
-            nombre = 'del cuero' if material == 'cuero' else 'de la tela'
-            if not referencia:
-                faltan['tela_referencia'] = f'Escribe la referencia {nombre}.'
-            if not color:
-                faltan['tela_color'] = f'Escribe el color {nombre}.'
-            if modo == LineaVenta.TELA_APARTE and not proveedor and not sin_pedir:
-                faltan['tela_proveedor'] = f'Elige el proveedor {nombre}.'
-            if modo == LineaVenta.TELA_APARTE and not cantidad and not sin_pedir:
-                faltan['tela_cantidad'] = f'Indica la cantidad {nombre}.'
-            # El costo no se pide (2026-11-04): es el del grupo en la lista de precios, si lo tiene.
-            if not grupo and not pedida:
-                faltan['tela_grupo'] = f'Elige el grupo {nombre}.'
-        if faltan:
-            raise ValidationError(faltan)
+    # (2026-12-03) Referencia, color, proveedor y cantidad de la tela no impiden guardar: la
+    # gestión no se finaliza sin ellos y «Pedir telas» los pide al hacer el pedido.
     tela = dict(zip(CAMPOS_TELA, (modo, material, referencia, color, proveedor, cantidad)))
-    if pedida:
-        antes = tuple(getattr(anterior, c + '_id' if c == 'tela_proveedor' else c) for c in CAMPOS_TELA)
-        ahora = tuple(x.pk if c == 'tela_proveedor' and x else x for c, x in tela.items())
-        if antes != ahora:
-            raise ValidationError({'tela_referencia': 'La tela de este producto ya se pidió. Para cambiarla, elimina primero ese pedido en Telas.'})
+    if pedida and completo and avisos is not None and tela_cambiada(anterior, tela):
+        # Ya pedida: se guarda el cambio y se avisa; el pedido de tela no cambia.
+        pts = ', '.join(sorted({str(t.pedido_id) for t in anterior.detalles_tela.exclude(pedido__estado=PedidoTela.ANULADO)}))
+        avisos.append(f'su tela ya se pidió (PT {pts}) y le cambiaste datos. El pedido de tela no cambia: avísale al proveedor o anúlalo en Telas.')
     # El grupo y el costo no cambian el pedido de tela: se pueden completar después.
     tela.update(tela_grupo=grupo, tela_costo=dinero(costo) if costo is not None else None, tela_sin_pedir=sin_pedir)
     return tela
+
+
+def tela_cambiada(anterior, tela):
+    """¿Cambió la tela de un producto ya pedido? Compara lo que ve el asesor: un material o una
+    cantidad que no estaban guardados (productos antiguos) no cuentan como cambio."""
+    for campo, ahora in tela.items():
+        antes = getattr(anterior, 'tela_proveedor_id' if campo == 'tela_proveedor' else campo)
+        if campo == 'tela_proveedor':
+            ahora = ahora.pk if ahora else None
+        if campo in ('tela_material', 'tela_cantidad') and antes in ('', None):
+            continue
+        if isinstance(antes, str) or isinstance(ahora, str):
+            antes, ahora = (antes or '').strip(), (ahora or '').strip()
+        if antes != ahora:
+            return True
+    return False
 
 
 def auditoria_lineas(lineas):
@@ -696,24 +797,34 @@ def auditoria_lineas(lineas):
               'tela_costo', 'tela_sin_pedir', 'conjunto', 'conjunto_nombre', 'conjunto_cantidad', 'id', 'variante_id', 'referencia_id', 'grupo_catalogo_id', 'cantidad', 'producto_nombre',
               'precio_lista_unitario', 'precio_unitario', 'descuento', 'subtotal', 'precio_snapshot',
               'adicionales', 'opcionales', 'motivo_precio', 'texto_cliente', 'texto_proveedor',
-              'sin_texto_proveedor', 'especificaciones', 'inventario_origen_id', 'fecha_compromiso')
-    return [{k: getattr(l, k) for k in campos} for l in lineas]
+              'sin_texto_proveedor', 'especificaciones', 'fecha_compromiso', 'reposicion', 'reposicion_texto')
+    return [{**{k: getattr(l, k) for k in campos}, 'exhibicion': list(l.unidades_stock.values_list('pk', flat=True))} for l in lineas]
 
 
 def representar(request, venta):
     from .serializers import LineaVentaSerializer
-    lineas = list(venta.lineas.select_related('referencia__proveedor', 'variante', 'grupo_catalogo', 'tela_proveedor', 'tela_grupo').prefetch_related(
+    from suministros.models import Inventario
+    lineas = list(venta.lineas.select_related('referencia__proveedor', 'variante__subcategoria', 'variante__linea', 'grupo_catalogo', 'tela_proveedor', 'tela_grupo',
+                                              'reposicion_detalle__orden').prefetch_related(
         Prefetch('detalles', queryset=DetallePedido.objects.exclude(orden__estado='anulado').prefetch_related('unidades_recibidas')),
-        Prefetch('detalles_tela', queryset=DetallePedidoTela.objects.select_related('pedido'))).all())
+        Prefetch('detalles_tela', queryset=DetallePedidoTela.objects.select_related('pedido')),
+        Prefetch('unidades_stock', queryset=Inventario.objects.select_related('referencia', 'subcategoria', 'zona').prefetch_related('telas_cueros'))).all())
     direcciones = {x.nombre.strip().lower(): x for x in DireccionEntrega.objects.all()}
     data = LineaVentaSerializer(lineas, many=True, context={'ver_margenes': tiene_permiso_codigo(request, 'VER_MARGENES')}).data
     for l, d in zip(lineas, data):
         detalles = list(l.detalles.all())
         d['pedidas'] = sum(x.cantidad for x in detalles)
-        d['por_pedir'] = max(l.cantidad - d['pedidas'] - (1 if l.inventario_origen_id else 0), 0) if l.tipo == LineaVenta.TIPO_PRODUCTO else 0
+        # Exhibición vendida (2026-12-03): sus unidades no se piden; la reposición, si se pidió, en su OP.
+        d['exhibicion'] = [unidad_exhibicion(u) for u in l.unidades_stock.all()]
+        d['por_pedir'] = max(l.cantidad - d['pedidas'] - len(d['exhibicion']), 0) if l.tipo == LineaVenta.TIPO_PRODUCTO else 0
+        repuesta = reposicion_activa(l)
+        d['reposicion_op'] = repuesta.orden_id if repuesta else None
+        d['reposicion_por_pedir'] = len(d['exhibicion']) if d['exhibicion'] and l.reposicion == LineaVenta.REPOSICION_PEDIR and not repuesta else 0
         d['proveedor_nombre'] = l.referencia.proveedor.nombre_empresa if l.referencia_id else ''
         d['proveedor'] = l.referencia.proveedor_id if l.referencia_id else None
         d['referencia_nombre'] = l.referencia.nombre if l.referencia_id else ''
+        # (2026-11-19) La subcategoría con que se pide al proveedor (la misma que recibe la OP).
+        d['subcategoria_nombre'] = l.variante.subcategoria.nombre if l.variante_id and l.variante.subcategoria_id else ''
         d['precio_lista_override'] = l.precio_snapshot.get('override')
         d['costo_precio_especial'] = l.precio_snapshot.get('costo_precio_especial')
         transporte_costo = l.precio_snapshot.get('transporte_costo') or {}
@@ -739,6 +850,8 @@ def representar(request, venta):
         # «Cojines incluidos»: el producto da 2 decorativos por unidad; un decorativo cubierto lo indica.
         d['da_decorativos'] = bool(l.variante_id and da_decorativos(l.variante, d['opcionales']))
         d['decorativos_incluidos'] = l.precio_snapshot.get('decorativos')
+        # (2026-12-03) Para contar los cojines ya agregados frente a los que trae el producto.
+        d['es_decorativo'] = bool(l.variante_id and es_decorativo(l.variante))
         d['transporte_compartido'] = l.precio_snapshot.get('transporte')
         d['tela_pedidos'] = [{'id': t.pedido_id, 'estado': t.pedido.estado, 'cantidad': str(t.cantidad), 'tela': t.tela}
                              for t in l.detalles_tela.all() if t.pedido.estado != PedidoTela.ANULADO]
@@ -777,19 +890,28 @@ def guardar(request, venta_id):
     venta = bloquear(venta_id, datos['revision'])
     actuales = {l.pk: l for l in venta.lineas.select_for_update().all()}
     antes = auditoria_lineas(actuales.values())
-    preparadas = []
+    preparadas, avisos = [], []
     for i, d in enumerate(datos['lineas']):
         if d.get('id') and d['id'] not in actuales:
             raise ValidationError({'lineas': {i: 'La línea no pertenece a esta venta.'}})
         try:
-            preparadas.append((actuales.get(d.get('id')), preparar_linea(request, venta, d, actuales.get(d.get('id')))))
+            campos = preparar_linea(request, venta, d, actuales.get(d.get('id')))
         except ValidationError as exc:
             raise ValidationError({'lineas': {i: exc.detail}})
+        avisos += [f'{campos["producto_nombre"]}: {a}' for a in campos.pop('_avisos', [])]
+        preparadas.append((actuales.get(d.get('id')), campos))
     ids = {d.get('id') for d in datos['lineas']}
     for l in actuales.values():
         if l.pk not in ids:
-            if l.detalles.exists() or l.inventario_origen_id:
-                raise ValidationError('No se elimina una línea con pedidos o inventario vinculado.')
+            # Una OP anulada ya no la ata: sin pedidos activos el producto se puede quitar.
+            ops = sorted({str(o) for o in l.detalles.exclude(orden__estado='anulado').values_list('orden_id', flat=True)})
+            if ops:
+                raise ValidationError(f'{l.producto_nombre} ya se pidió (OP {", ".join(ops)}): no se puede quitar de la venta. Anula primero esa OP o deja el producto.')
+            # La exhibición que llevaba vuelve a estar libre (si no salió ya en una remisión).
+            entregadas = [u.pk for u in l.unidades_stock.all() if u.disponibilidad in EN_ENTREGA]
+            if entregadas:
+                raise ValidationError(f'{l.producto_nombre} lleva la unidad {", ".join(entregadas)}, que ya va en una remisión: no se puede quitar de la venta.')
+            asignar_unidades(request, venta, l, [])
             l.delete()
     if productos_sin_cambios(actuales, ids, preparadas):
         # Solo cambiaron textos, tela u otros datos: los descuentos quedan como se vendieron,
@@ -808,19 +930,23 @@ def guardar(request, venta_id):
     for (_, c), reparto in zip(preparadas, repartir(venta.valor_total, [(e, c['cantidad'], c['tipo']) for e, (_, c) in zip(efectivos, preparadas)])):
         c.update(reparto)
     for l, campos in preparadas:
+        unidades = campos.pop('_unidades')
         if l:
             for k, v in campos.items():
                 setattr(l, k, v)
             l.save()
         else:
-            LineaVenta.objects.create(venta=venta, **campos)
+            l = LineaVenta.objects.create(venta=venta, **campos)
+        asignar_unidades(request, venta, l, unidades)
     venta.revision_productos += 1
     venta.productos_confirmados = bool(preparadas)
     venta.valor_lista = total_lista if preparadas else None
     venta.save(update_fields=['revision_productos', 'productos_confirmados', 'valor_lista'])
     auditar(request.user, 'venta.productos', venta, {'revision': venta.revision_productos, 'confirmados': venta.productos_confirmados,
                                                   'total_lista': str(total_lista), 'antes': antes, 'despues': auditoria_lineas(venta.lineas.all())})
-    return Response(gestion_venta.reabrir_si_falta(request, venta, representar(request, venta)))
+    respuesta = gestion_venta.reabrir_si_falta(request, venta, representar(request, venta))
+    respuesta['avisos'] = avisos  # lo ya pedido que cambió: se guardó, pero hay que avisarle al proveedor
+    return Response(respuesta)
 
 
 class PedidoLineaEntrada(serializers.Serializer):
@@ -838,13 +964,35 @@ class OrdenEntrada(serializers.Serializer):
     fecha_esperada = serializers.DateField(required=False)
     observacion = serializers.CharField(max_length=10000, allow_blank=True, default='')
     tela = serializers.ChoiceField(choices=ESTADOS_TELA_OP, required=False)
+    # La orden de reposición de la exhibición (2026-12-03) va aparte de la de la venta.
+    exhibicion = serializers.BooleanField(default=False)
+
+
+class ReposicionEntrada(serializers.Serializer):
+    """Reposición de la exhibición vendida: va en una orden de exhibición, sin venta."""
+    linea = serializers.IntegerField(min_value=1)
+    texto_proveedor = serializers.CharField(max_length=10000, allow_blank=True, required=False)
 
 
 class PedidosEntrada(serializers.Serializer):
     revision = serializers.IntegerField(min_value=0)
     fecha_esperada = serializers.DateField()
-    lineas = PedidoLineaEntrada(many=True, allow_empty=False)
+    lineas = PedidoLineaEntrada(many=True, default=list)
+    reposiciones = ReposicionEntrada(many=True, default=list)
     ordenes = OrdenEntrada(many=True, default=list)
+
+    def validate(self, data):
+        if not data['lineas'] and not data['reposiciones']:
+            raise ValidationError('Elige qué pedir.')
+        return data
+
+
+def texto_reposicion(linea, unidades):
+    """Lo que se le pide al proveedor para la sala: la tela o el color nuevo, o igual a la vendida."""
+    if linea.reposicion_texto:
+        return f'Reposición de exhibición: {linea.reposicion_texto}'
+    tela = tela_unidad(unidades[0]) if unidades else ''
+    return f'Reposición de exhibición, igual a la vendida{f" ({tela})" if tela else ""}.'
 
 
 def estado_tela_de(lineas):
@@ -897,6 +1045,10 @@ def generar_pedidos(request, venta_id):
     s.is_valid(raise_exception=True)
     datos = s.validated_data
     venta = bloquear(venta_id, datos['revision'])
+    if venta.estado == Venta.ESTADO_ANULADA:
+        raise ErrorNegocio('La venta está anulada: no se le hacen pedidos.', 409)
+    # (2026-12-03) Basta con que los productos estén guardados: se piden los que estén listos
+    # aunque a otros todavía les falten datos.
     if not venta.productos_confirmados:
         raise ErrorNegocio('Guarda los productos de la venta antes de generar pedidos.', 409)
     if venta.ordenes_pedido.exclude(estado='anulado').filter(detalles__linea_venta__isnull=True, detalles__isnull=False, detalles__ignorar_vinculo=False).exists():
@@ -912,13 +1064,13 @@ def generar_pedidos(request, venta_id):
         if not l.referencia_id:
             raise ValidationError(f'Asigna la referencia del proveedor a {l.producto_nombre}.')
         pedidas = l.detalles.exclude(orden__estado='anulado').aggregate(n=Sum('cantidad'))['n'] or 0
-        if l.inventario_origen_id or d['cantidad'] > l.cantidad - pedidas:
+        if d['cantidad'] > l.cantidad - pedidas - l.unidades_stock.count():
             raise ErrorNegocio(f'La línea {l.pk} ya está cubierta o supera la cantidad pendiente.', 409)
         grupos[l.referencia.proveedor_id].append((l, d))
-    por_proveedor = {o['proveedor']: o for o in datos['ordenes']}
+    por_proveedor = {(o['proveedor'], o['exhibicion']): o for o in datos['ordenes']}
     resultado, detalle = [], []
     for proveedor, lineas in grupos.items():
-        extra = por_proveedor.get(proveedor, {})
+        extra = por_proveedor.get((proveedor, False), {})
         orden = OrdenPedido.objects.create(proveedor_id=proveedor, usuario=request.user, venta=venta,
                                           fecha_esperada=extra.get('fecha_esperada') or datos['fecha_esperada'],
                                           observacion=extra.get('observacion', '').strip() or None,
@@ -931,6 +1083,39 @@ def generar_pedidos(request, venta_id):
         resultado.append(orden.pk)
         detalle.append({'id': orden.pk, 'proveedor': proveedor, 'tela': orden.tela, 'fecha_esperada': str(orden.fecha_esperada)})
         auditar(request.user, 'venta.pedido_generado', orden, {'venta': venta.pk, 'lineas': [l.pk for l, _ in lineas]})
+    # Reposición de la exhibición vendida: una orden de exhibición (sin venta) por proveedor. Lo que
+    # llegue entra al inventario como exhibición, no como producto del cliente.
+    reponer, vistos = defaultdict(list), set()
+    for d in datos['reposiciones']:
+        l = get_object_or_404(venta.lineas.select_for_update().select_related('referencia', 'variante__subcategoria', 'reposicion_detalle__orden'), pk=d['linea'])
+        if l.pk in vistos:
+            raise ValidationError('Hay una reposición repetida.')
+        vistos.add(l.pk)
+        unidades = list(l.unidades_stock.select_related('referencia', 'subcategoria').prefetch_related('telas_cueros'))
+        if not unidades:
+            raise ValidationError(f'{l.producto_nombre} no lleva una unidad de exhibición: no hay qué reponer.')
+        if reposicion_activa(l):
+            raise ErrorNegocio(f'La reposición de {l.producto_nombre} ya se pidió (OP {l.reposicion_detalle.orden_id}).', 409)
+        referencia = l.referencia or unidades[0].referencia
+        if not referencia:
+            raise ValidationError(f'Asigna la referencia del proveedor a {l.producto_nombre} para pedir su reposición.')
+        reponer[referencia.proveedor_id].append((l, d, referencia, unidades))
+    for proveedor, filas in reponer.items():
+        extra = por_proveedor.get((proveedor, True), {})
+        nota = (extra.get('observacion') or '').strip()
+        orden = OrdenPedido.objects.create(proveedor_id=proveedor, usuario=request.user, venta=None, es_exhibicion=True,
+                                          fecha_esperada=extra.get('fecha_esperada') or datos['fecha_esperada'],
+                                          observacion=f'Reposición de exhibición: se vendió en la venta {venta.pk}.{f" {nota}" if nota else ""}',
+                                          tela=extra.get('tela') or 'Sin tela')
+        for l, d, referencia, unidades in filas:
+            det = DetallePedido.objects.create(orden=orden, referencia=referencia, cantidad=len(unidades),
+                                               especificaciones=(d.get('texto_proveedor') or '').strip() or texto_reposicion(l, unidades),
+                                               subcategoria=l.variante.subcategoria if l.variante_id else unidades[0].subcategoria)
+            l.reposicion, l.reposicion_detalle = LineaVenta.REPOSICION_PEDIR, det
+            l.save(update_fields=['reposicion', 'reposicion_detalle', 'updated_at'])
+        resultado.append(orden.pk)
+        detalle.append({'id': orden.pk, 'proveedor': proveedor, 'tela': orden.tela, 'fecha_esperada': str(orden.fecha_esperada), 'exhibicion': True})
+        auditar(request.user, 'venta.reposicion_exhibicion', orden, {'venta': venta.pk, 'lineas': [l.pk for l, *_ in filas]})
     venta.revision_productos += 1
     venta.save(update_fields=['revision_productos'])
     return Response({'ordenes': resultado, 'detalle': detalle, 'revision': venta.revision_productos}, status=201)
@@ -952,6 +1137,10 @@ def catalogo_productos(request):
         # del catálogo, que se descarta en cuanto cambia la lista de precios, una referencia,
         # un proveedor o una categoría. Sin caché eran ~40 consultas a la base remota (3-4 s).
         clave = hashlib.sha1(' '.join(q.lower().split()).encode()).hexdigest()
+        # (2026-12-03) «Agregar cojines incluidos»: solo los productos de las líneas decorativas.
+        if request.query_params.get('decorativos'):
+            qs = qs.filter(Q(linea__es_decorativo=True) | Q(linea__slug=SLUG_DECORATIVOS))
+            clave = f'deco-{clave}'
         return Response(cache_catalogo.obtener(f'pv-busqueda:{clave}:{pag}', lambda: buscar_catalogo(request, qs, q, pag)))
     return Response(buscar_catalogo(request, qs, q, pag))
 
@@ -1120,10 +1309,10 @@ def guardar_vinculos(request, venta_id):
         linea = get_object_or_404(venta.lineas.select_for_update(), pk=d['linea'])
         # La referencia puede diferir (p. ej. un sobre pedido aparte para una mesa): el
         # vínculo solo dice que esa unidad del producto ya se pidió.
-        if linea.inventario_origen_id or linea.tipo != LineaVenta.TIPO_PRODUCTO:
-            raise ValidationError('Ese producto sale de bodega o es un servicio: no se le vinculan pedidos.')
+        if linea.tipo != LineaVenta.TIPO_PRODUCTO:
+            raise ValidationError('Ese producto es un servicio: no se le vinculan pedidos.')
         pedidas = sum(linea.detalles.exclude(orden__estado='anulado').values_list('cantidad', flat=True))
-        if detalle.cantidad + pedidas > linea.cantidad:
+        if detalle.cantidad + pedidas + linea.unidades_stock.count() > linea.cantidad:
             raise ValidationError('El pedido histórico supera la cantidad de productos de esta línea.')
         detalle.linea_venta = linea
         detalle.save(update_fields=['linea_venta'])

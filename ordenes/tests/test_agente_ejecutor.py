@@ -234,7 +234,8 @@ class AgenteEjecutorTests(LottusTestCase):
 
     def test_corregir_el_mismo_lote_resuelve_el_error_anterior(self):
         datos=agente.encolar(self.u,self.m.pk)
-        incorrecto=self.lote();incorrecto[0]['productos'][0]['tela_modo']='aparte'
+        # Precio especial sin motivo: se rechaza (la tela incompleta ya no, 2026-12-03).
+        incorrecto=self.lote();incorrecto[0]['productos'][0]['motivo_precio']=''
         with mock.patch.object(gemini,'_llamar',side_effect=[
             respuesta_llamada('registrar_ventas_con_productos',{'paso':'lote-v1','ventas_json':json.dumps(incorrecto)}),
             respuesta_llamada('registrar_ventas_con_productos',{'paso':'lote-v2','ventas_json':json.dumps(self.lote())}),

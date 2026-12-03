@@ -710,7 +710,7 @@ class RemisionSuministroViewSet(viewsets.ModelViewSet):
         # Productos de inventario ligados a las ventas (vía factura o vía orden de pedido)
         items = list(
             Inventario.objects.filter(Q(venta_id__in=ids) | Q(pedido__venta_id__in=ids))
-            .select_related('referencia', 'referencia__proveedor', 'categoria', 'subcategoria', 'grupo', 'pedido', 'detalle_pedido__linea_venta__grupo_catalogo', 'linea_venta_origen__grupo_catalogo')
+            .select_related('referencia', 'referencia__proveedor', 'categoria', 'subcategoria', 'grupo', 'pedido', 'detalle_pedido__linea_venta__grupo_catalogo', 'linea_venta__grupo_catalogo')
             .order_by('grupo_id', 'id_referencia')
         )
         rem_por_item = self._remisiones_por_item(i.id_referencia for i in items)
@@ -725,7 +725,7 @@ class RemisionSuministroViewSet(viewsets.ModelViewSet):
                 continue
             seleccionable, motivo = self._estado_item(item, rem_por_item.get(item.id_referencia))
             d = self._item_inventario_dict(item, venta_id)
-            comercial = item.detalle_pedido.linea_venta if item.detalle_pedido_id and item.detalle_pedido.linea_venta_id else getattr(item, 'linea_venta_origen', None)
+            comercial = item.detalle_pedido.linea_venta if item.detalle_pedido_id and item.detalle_pedido.linea_venta_id else item.linea_venta
             d['texto_cliente'] = texto_remision(comercial)
             d['tela'] = texto_tela(comercial)
             d.update({'seleccionable': seleccionable, 'motivo': motivo})
@@ -881,7 +881,7 @@ class RemisionSuministroViewSet(viewsets.ModelViewSet):
         for item in items:
             seleccionable, motivo = self._estado_item(item, rem_por_item.get(item.id_referencia))
             d = self._item_inventario_dict(item)
-            comercial = item.detalle_pedido.linea_venta if item.detalle_pedido_id and item.detalle_pedido.linea_venta_id else getattr(item, 'linea_venta_origen', None)
+            comercial = item.detalle_pedido.linea_venta if item.detalle_pedido_id and item.detalle_pedido.linea_venta_id else item.linea_venta
             d['texto_cliente'] = texto_remision(comercial)
             d['tela'] = texto_tela(comercial)
             d.update({'seleccionable': seleccionable, 'motivo': motivo})

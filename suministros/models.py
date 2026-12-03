@@ -98,7 +98,10 @@ class Inventario(SubcategoriaDeSuReferencia, models.Model):
     detalle_pedido = models.ForeignKey('ordenes.DetallePedido', on_delete=models.PROTECT, null=True, blank=True,
                                        related_name='unidades_recibidas')
     grupo =models.ForeignKey('GrupoInventario', on_delete=models.SET_NULL, null=True, blank=True, related_name='items_inventario')
-    
+    # (2026-12-03) Producto de la venta que se entrega con esta unidad sin pedirlo al proveedor: la
+    # exhibición que se vende. Un producto puede llevar varias (p. ej. 6 sillas de exhibición).
+    linea_venta = models.ForeignKey('ordenes.LineaVenta', on_delete=models.SET_NULL, null=True, blank=True, related_name='unidades_stock')
+
     fecha_ingreso = models.DateField(default=timezone.localdate)
     imagen = models.URLField(max_length=500, blank=True, null=True)
 
@@ -423,6 +426,8 @@ class MovimientoInventario(models.Model):
         ('entrega', 'Entregado'),
         ('liberacion', 'Vuelve a bodega'),
         ('devolucion_proveedor', 'Devuelto al proveedor'),
+        ('venta_exhibicion', 'Vendida de exhibición'),
+        ('libre_exhibicion', 'Vuelve a estar libre en exhibición'),
     ]
     item = models.ForeignKey(Inventario, on_delete=models.CASCADE, related_name='movimientos')
     tipo = models.CharField(max_length=30, choices=TIPO_CHOICES)
