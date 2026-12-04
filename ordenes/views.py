@@ -330,7 +330,7 @@ class ReferenciaViewSet(viewsets.ModelViewSet):
         return queryset
 
     # Duplicar (2026-12-03): GET dice qué se copiaría; POST crea la copia con otro proveedor o nombre.
-    # La lista de precios se copia (en borrador) solo si quien duplica puede editarla.
+    # La lista de precios se copia (idéntica, con costos y publicación) solo si quien duplica puede editarla.
     @action(detail=True, methods=['get', 'post'])
     def duplicar(self, request, pk=None):
         from .duplicar_referencia import duplicar, resumen

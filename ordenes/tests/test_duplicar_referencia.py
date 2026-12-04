@@ -69,15 +69,18 @@ class DuplicarReferenciaTests(LottusTestCase):
         registro = RegistroAuditoria.objects.get(accion='referencia.duplicada')
         self.assertEqual((registro.objeto_id, registro.detalle['origen'], registro.detalle['proveedor']), (str(nueva.pk), self.ref.pk, 'Gerardo ficticio'))
 
-    def test_la_lista_de_precios_se_copia_en_borrador_con_el_costo_en_blanco(self):
+    def test_la_lista_de_precios_se_copia_identica_con_costos_y_publicacion(self):
+        # «Duplicar es poner todo igual hasta precios» (2026-12-03): antes quedaba en borrador con el costo en blanco.
         linea, sofa = self.con_precios()
         r = self.duplicar()
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(r.data['fichas'], 2)
         copia = LineaProducto.objects.get(referencia_id=r.data['referencia']['id'])
-        self.assertFalse(copia.activo)
+        self.assertEqual(copia.activo, linea.activo)
         nuevo = copia.variantes.get(nombre='Sofá 3 puestos')
-        self.assertEqual((nuevo.costo_base, nuevo.costo_confirmado, nuevo.publicado, nuevo.metraje_tela), (0, False, False, Decimal('8.50')))
+        self.assertEqual((nuevo.costo_base, nuevo.costo_confirmado, nuevo.publicado, nuevo.metraje_tela), (Decimal('900000'), True, True, Decimal('8.50')))
+        sin_costo = copia.variantes.get(nombre='Poltrona')
+        self.assertEqual((sin_costo.costo_confirmado, sin_costo.publicado), (False, False), 'Lo que no tenía costo sigue igual')
         self.assertNotEqual(nuevo.subcategoria_id, self.sofa.pk)
         cargos = {c.descripcion: c for c in nuevo.cargos.all()}
         self.assertEqual(set(cargos), {'Reclinable', 'Transporte'})
@@ -88,11 +91,14 @@ class DuplicarReferenciaTests(LottusTestCase):
         sofa.refresh_from_db()
         self.assertEqual((sofa.costo_base, sofa.costo_confirmado, sofa.publicado), (Decimal('900000'), True, True))
         self.assertEqual(EspecialLinea.objects.filter(linea=linea).count(), 1)
-        # Con el costo del nuevo proveedor, se publica.
+        # La copia da el mismo precio de venta que la original y su costo se cambia sin tocar la de T&C.
+        precio = lambda v: self.c.get(f'/api/listaprecios/variantes/{v.pk}/').data
+        self.assertTrue(precio(sofa)['precios_venta'])
+        self.assertEqual(precio(nuevo)['precios_venta'], precio(sofa)['precios_venta'])
         r = self.c.patch(f'/api/listaprecios/variantes/{nuevo.pk}/', {'costo_base': 950000}, format='json')
         self.assertEqual(r.status_code, 200, r.data)
-        r = self.c.patch(f'/api/listaprecios/variantes/{nuevo.pk}/', {'publicado': True}, format='json')
-        self.assertEqual(r.status_code, 200, r.data)
+        sofa.refresh_from_db()
+        self.assertEqual(sofa.costo_base, Decimal('900000'))
 
     def test_queda_en_el_mismo_lugar_de_la_lista_y_retirada_igual(self):
         DisposicionReferenciaPrecio.objects.create(clave='santorini', orden=[self.poltrona.pk, self.sofa.pk], retiradas=[self.sofa.pk], revision=3)
@@ -147,7 +153,7 @@ class DuplicarReferenciaTests(LottusTestCase):
         nuevo = copia.variantes.get(nombre='Juego de sala')
         self.assertEqual([(c.variante.linea_id, c.variante.nombre, c.cantidad) for c in nuevo.componentes.all()],
                          [(copia.pk, 'Sofá 3 puestos', 1), (copia.pk, 'Poltrona', 2)])
-        self.assertEqual((nuevo.costo_confirmado, nuevo.publicado), (True, False))
+        self.assertEqual((nuevo.costo_confirmado, nuevo.publicado), (True, True), 'Igual que la original')
 
     def test_permisos(self):
         self.con_precios()
