@@ -782,7 +782,9 @@ class VentaDetalleSerializer(SinMargenSinPermisoMixin, serializers.ModelSerializ
             'traslado', 'sede', 'valor_total', 'valor_lista', 'revision_productos', 'productos_confirmados', 'abono', 'saldo', 
             'fecha_venta', 'fecha_entrega', 'estado', 'estado_pedidos', 'gestion', 'es_postferia', 
             'observaciones_venta', 'remisiones', 'ordenes_pedido', 'lineas', 'cotizaciones',
-            'margen_total', 'vendedor_nombre', 'cliente_nombre'
+            'margen_total', 'vendedor_nombre', 'cliente_nombre',
+            # (2026-12-05) Para la marca discreta «Anexo impreso» de la venta expandida.
+            'tiene_anexo',
         ]
 
 class ProveedorTelaSerializer(serializers.ModelSerializer):
