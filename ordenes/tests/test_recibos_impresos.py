@@ -114,3 +114,19 @@ class RecibosImpresosTests(LottusTestCase):
         self.permisos('vendedor', ['VER_PROPIAS_VENTAS', 'ACCESO_RECIBOS'])
         self.assertEqual(self.imprimir(self.vendedor).status_code, 403)
         self.assertEqual(self.api(self.vendedor).get('/api/recibos-caja/impresos/').status_code, 200)
+
+    def test_la_migracion_marca_digitales_solo_los_que_dio_la_serie(self):
+        import importlib
+        from django.apps import apps
+        from ordenes.models import ConsecutivoDocumento
+        migracion = importlib.import_module('ordenes.migrations.0092_recibos_impresos')
+        ConsecutivoDocumento.objects.create(serie='recibo_caja_automatico', ultimo=10101)
+        for numero in (4998, 10100, 10101, 32831):
+            ReciboCaja.objects.create(id=numero, venta=self.v)
+        migracion.origen_de_los_existentes(apps, None)
+        origenes = dict(ReciboCaja.objects.values_list('id', 'origen'))
+        self.assertEqual(origenes, {4998: 'papel', 10100: 'digital', 10101: 'digital', 32831: 'papel'})
+        ConsecutivoDocumento.objects.all().delete()
+        ReciboCaja.objects.update(origen='')
+        migracion.origen_de_los_existentes(apps, None)  # sin serie: ninguno es digital
+        self.assertEqual(set(ReciboCaja.objects.values_list('origen', flat=True)), {'papel'})

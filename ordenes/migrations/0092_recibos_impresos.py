@@ -16,10 +16,15 @@ def solo_mysql(sql):
 
 
 def origen_de_los_existentes(apps, schema_editor):
-    """Los números desde 10100 son de la serie automática (digitales); los menores, de talonario."""
+    """Digitales son solo los que entregó la serie automática (de 10100 a su último número);
+    todos los demás son de talonario. En producción la serie nunca se usó y hay números de
+    papel desde 10100 (p. ej. 32831 y 49069), así que el número solo no basta."""
     ReciboCaja = apps.get_model('ordenes', 'ReciboCaja')
-    ReciboCaja.objects.filter(origen='', id__gte=10100).update(origen='digital')
-    ReciboCaja.objects.filter(origen='', id__lt=10100).update(origen='papel')
+    ConsecutivoDocumento = apps.get_model('ordenes', 'ConsecutivoDocumento')
+    serie = ConsecutivoDocumento.objects.filter(serie='recibo_caja_automatico').first()
+    if serie:
+        ReciboCaja.objects.filter(origen='', id__gte=10100, id__lte=serie.ultimo).update(origen='digital')
+    ReciboCaja.objects.filter(origen='').update(origen='papel')
 
 
 class Migration(migrations.Migration):
