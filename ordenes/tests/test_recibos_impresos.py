@@ -121,9 +121,21 @@ class RecibosImpresosTests(LottusTestCase):
         r2 = self.imprimir(self.vendedor, HTTP_IDEMPOTENCY_KEY='clave-1')
         self.assertEqual((r1.data['numero'], r2.data['numero']), (10100, 10100))
         self.assertEqual(ReciboImpreso.objects.count(), 1)
-        self.permisos('vendedor', ['VER_PROPIAS_VENTAS', 'ACCESO_RECIBOS'])
-        self.assertEqual(self.imprimir(self.vendedor).status_code, 403)
+        # Fuera del rol vendedor, imprimir exige «Crear recibo».
+        self.permisos('marketing', ['VER_TODAS_VENTAS', 'ACCESO_RECIBOS'])
+        marketing = self.crear_usuario('mkt_imp', role='marketing')
+        self.assertEqual(self.imprimir(marketing).status_code, 403)
+        self.permisos('marketing', ['CREAR_RECIBO'])
+        self.assertEqual(self.imprimir(marketing).status_code, 201)
         self.assertEqual(self.api(self.vendedor).get('/api/recibos-caja/impresos/').status_code, 200)
+
+    def test_el_rol_vendedor_imprime_y_anula_sus_hojas_sin_permisos(self):
+        self.permisos('vendedor', [])
+        r = self.imprimir(self.vendedor)
+        self.assertEqual((r.status_code, r.data['usuario_nombre']), (201, 'Ana Ruiz'))
+        self.assertEqual([h['numero'] for h in self.api(self.vendedor).get('/api/recibos-caja/impresos/').data], [r.data['numero']])
+        self.assertEqual(self.anular(self.otro, r.data['numero']).status_code, 404)  # no es suya
+        self.assertEqual(self.anular(self.vendedor, r.data['numero']).status_code, 200)
         # Sin «Acceso a Recibos» cada quien ve solo sus hojas, aunque su rol vea todas las ventas.
         marketing = self.crear_usuario('mkt_ri', role='marketing')
         self.assertEqual(self.api(marketing).get('/api/recibos-caja/impresos/').data, [])

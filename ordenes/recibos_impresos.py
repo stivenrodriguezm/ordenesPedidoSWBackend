@@ -10,6 +10,7 @@ lo hacen solo los roles administrador y auxiliar (`crear_recibo_caja`).
   digitalizar; así un número mal digitado no se roba uno de la serie.
 - La hoja no se borra: si se daña o no se usa, se anula con motivo (quien la pidió o quien
   edita recibos).
+- Imprimen el rol vendedor siempre y los demás roles con «Crear recibo» (2026-12-07).
 - Cada asesor tiene como máximo MAX_PENDIENTES hojas sin digitalizar.
 """
 from django.db import transaction
@@ -20,7 +21,7 @@ from rest_framework.permissions import BasePermission, IsAuthenticated
 from rest_framework.response import Response
 
 from .models import CustomUser, ReciboImpreso
-from .permissions import check_feature_permission, tiene_permiso_codigo, ve_todas_las_ventas
+from .permissions import tiene_permiso_codigo, ve_todas_las_ventas
 from .recibos_comprobantes import PRIMER_NUMERO_AUTOMATICO, siguiente_numero_automatico
 from .serializers import ReciboImpresoSerializer
 from .servicios import ErrorNegocio, auditar, idempotente
@@ -61,9 +62,11 @@ def marcar_digitalizado(impreso, recibo, usuario):
     impreso.save(update_fields=['estado', 'recibo', 'digitalizado_por', 'digitalizado_en'])
 
 
-class _CreaOEditaRecibos(BasePermission):
+class _PuedeImprimir(BasePermission):
+    """(2026-12-07) El asesor llena la hoja con el cliente: el rol vendedor siempre imprime,
+    aunque su rol no tenga «Crear recibo»; los demás roles necesitan ese permiso."""
     def has_permission(self, request, view):
-        return tiene_permiso_codigo(request, 'CREAR_RECIBO') or tiene_permiso_codigo(request, 'EDITAR_RECIBO')
+        return request.user.role == 'vendedor' or tiene_permiso_codigo(request, 'CREAR_RECIBO')
 
 
 @api_view(['GET'])
@@ -80,7 +83,7 @@ def listar_recibos_impresos(request):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, check_feature_permission('CREAR_RECIBO')])
+@permission_classes([IsAuthenticated, _PuedeImprimir])
 @idempotente('recibo_impreso.crear')
 @transaction.atomic
 def crear_recibo_impreso(request):
@@ -97,7 +100,7 @@ def crear_recibo_impreso(request):
 
 
 @api_view(['PUT'])
-@permission_classes([IsAuthenticated, _CreaOEditaRecibos])
+@permission_classes([IsAuthenticated])  # quien la pidió o quien edita recibos (se revisa abajo)
 @transaction.atomic
 def anular_recibo_impreso(request, numero):
     """PUT /api/recibos-caja/impresos/{numero}/anular/ {motivo} — la hoja no se usará."""
