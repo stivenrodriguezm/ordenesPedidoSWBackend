@@ -40,10 +40,13 @@ class Migration(migrations.Migration):
             name='origen',
             field=models.CharField(blank=True, choices=[('digital', 'Digital'), ('impreso', 'Impreso'), ('papel', 'Talonario de papel')], default='', max_length=10),
         ),
-        # Permite volver al código anterior sin impedirle crear recibos.
+        # Permite volver al código anterior sin impedirle crear recibos. atomic=False: en MySQL
+        # Django envuelve cada RunPython en una transacción y ahí no admite cambios de estructura
+        # (en producción, el 2026-12-07, falló aquí y este paso se completó a mano).
         migrations.RunPython(
             solo_mysql("ALTER TABLE ordenes_recibocaja ALTER COLUMN origen SET DEFAULT ''"),
             solo_mysql('ALTER TABLE ordenes_recibocaja ALTER COLUMN origen DROP DEFAULT'),
+            atomic=False,
         ),
         migrations.RunPython(origen_de_los_existentes, migrations.RunPython.noop),
         migrations.CreateModel(
