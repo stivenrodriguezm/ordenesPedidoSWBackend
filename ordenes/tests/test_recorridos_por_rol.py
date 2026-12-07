@@ -76,7 +76,12 @@ class RecorridosPorRolTests(LottusTestCase):
         self.assertIn('costo', self.api(self.aux).get(f'/api/ordenes-pedido/{orden.pk}/').data)
         # Lo que la configuración real no le da al vendedor.
         self.assertEqual(prin.get('/api/suministros/inventario/').status_code, 403)
-        self.assertEqual(prin.post('/api/recibos-caja/crear/', {'venta': venta.pk, 'pagos': []}, format='json').status_code, 403)
+        # (2026-12-07) Recibos: digitales en sus ventas sin permiso especial; en papel, no.
+        pago = [{'metodo_pago': 'Bancolombia', 'valor': '100'}]
+        self.assertEqual(prin.post('/api/recibos-caja/crear/', {'id': 9601, 'venta': venta.pk, 'pagos': pago}, format='json').status_code, 403)
+        self.assertEqual(prin.post('/api/recibos-caja/crear/', {'numero_automatico': True, 'venta': ajena.pk, 'pagos': pago}, format='json').status_code, 404)
+        r = comp.post('/api/recibos-caja/crear/', {'numero_automatico': True, 'venta': venta.pk, 'pagos': pago}, format='json')
+        self.assertEqual((r.status_code, r.data.get('origen')), (201, 'digital'))
 
     def test_auxiliar_compra_para_cliente_y_stock_cobro_contado_y_transferencia(self):
         venta = self.venta(self.principal, valor='500')

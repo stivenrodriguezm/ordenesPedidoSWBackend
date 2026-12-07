@@ -25,6 +25,7 @@ from .serializers import (
 from .permissions import (
     IsAdministradorRole, check_feature_permission, tiene_permiso_codigo, permisos_efectivos, ADMIN_SIEMPRE,
     ventas_visibles, ordenes_visibles, clientes_visibles, ve_todas_las_ventas,
+    digitaliza_recibos_en_papel, es_venta_propia,
 )
 from .consultas_reportes import consultar_ventas, consultar_recibos_caja, consultar_comprobantes_egreso
 from .recibos_comprobantes import (
@@ -1316,7 +1317,7 @@ class ReciboCajaPagination(StandardResultsSetPagination):
     pass
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, check_feature_permission('VER_RECIBOS')])
+@permission_classes([IsAuthenticated])  # sin «Acceso a Recibos», solo los de sus ventas
 def listar_recibos_caja(request):
     recibos = consultar_recibos_caja(request)
 
@@ -1695,16 +1696,23 @@ def _editar_egreso(request, id):
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, check_feature_permission('CREAR_RECIBO')])
+@permission_classes([IsAuthenticated])
 @idempotente('recibo.crear')
 @transaction.atomic
 def crear_recibo_caja(request):
+    """(2026-12-07) Cualquier usuario agrega recibos digitales a sus ventas (principal o
+    compartida). Administrador y auxiliar además digitalizan los de papel y agregan recibos a
+    ventas ajenas, salvo los digitales en ventas ajenas ya entregadas."""
     data = request.data
+    automatico = data.get('numero_automatico') in (True, 'true', '1', 1)
+    caja = digitaliza_recibos_en_papel(request.user)
+    if not automatico and not caja:
+        return Response({"error": "Solo administrador o auxiliar digitalizan recibos en papel. Crea el recibo como digital "
+                                  "o entrega la hoja para que la digitalicen."}, status=status.HTTP_403_FORBIDDEN)
     pagos_data = data.get('pagos')
     if not isinstance(pagos_data, list) or len(pagos_data) == 0:
         return Response({"error": "Debe incluir al menos un pago (método y valor)."}, status=status.HTTP_400_BAD_REQUEST)
 
-    automatico = data.get('numero_automatico') in (True, 'true', '1', 1)
     recibo_id = None if automatico else data.get('id')
     venta_id = data.get('venta')
     if (not automatico and not recibo_id) or not venta_id:
@@ -1725,9 +1733,13 @@ def crear_recibo_caja(request):
     except ComprobanteInvalido as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
-    venta = ventas_visibles(request, Venta.objects.select_for_update()).filter(id=venta_id).first()
-    if venta is None:
+    venta = Venta.objects.select_for_update().filter(id=venta_id).first()
+    propia = venta is not None and es_venta_propia(request.user, venta)
+    if venta is None or not (propia or caja):
         return Response({"error": "Venta no encontrada."}, status=status.HTTP_404_NOT_FOUND)
+    if automatico and not propia and venta.estado == Venta.ESTADO_ENTREGADO:
+        return Response({"error": f"La venta {venta.id} ya fue entregada: solo su asesor puede agregarle un recibo digital."},
+                        status=status.HTTP_400_BAD_REQUEST)
 
     medios_validos = {c[0] for c in PagoReciboCaja.MEDIO_PAGO_CHOICES}
     pagos_parseados = []
@@ -1785,14 +1797,14 @@ class _PuedeAdjuntarComprobante(BasePermission):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, check_feature_permission('CREAR_RECIBO')])
+@permission_classes([IsAuthenticated])
 def siguiente_numero_recibo(request):
     """GET /api/recibos-caja/siguiente-numero/ — vista previa del próximo número automático."""
     return Response({'numero': proximo_numero_automatico()})
 
 
 @api_view(['POST'])
-@permission_classes([IsAuthenticated, _PuedeAdjuntarComprobante])
+@permission_classes([IsAuthenticated])  # todo usuario crea recibos digitales en sus ventas
 def subir_comprobante_recibo(request):
     """POST /api/recibos-caja/comprobantes/subir/ — comprime la foto, la sube y devuelve su URL;
     el recibo la guarda al crearse (o con «agregar fotos»)."""
@@ -2333,7 +2345,11 @@ def listar_ventas_pendientes_ids(request):
     if request.query_params.get('para') != 'recibos':
         ventas = ventas.filter(estado_pedidos=False)
     
-    can_see_all = any(tiene_permiso_codigo(request, c) for c in ('CREAR_ORDENES_OTROS', 'VER_TODAS_VENTAS', 'VER_TODAS_ORDENES'))
+    if request.query_params.get('para') == 'recibos':
+        # (2026-12-07) Administrador y auxiliar agregan recibos a cualquier venta; los demás, a las suyas.
+        can_see_all = digitaliza_recibos_en_papel(user)
+    else:
+        can_see_all = any(tiene_permiso_codigo(request, c) for c in ('CREAR_ORDENES_OTROS', 'VER_TODAS_VENTAS', 'VER_TODAS_ORDENES'))
 
     if not can_see_all:
         ventas = ventas.filter(Q(vendedor=user) | Q(vendedores_compartidos=user)).distinct()

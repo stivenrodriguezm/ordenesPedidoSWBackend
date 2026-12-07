@@ -65,10 +65,11 @@ class AceptacionIntegralTests(LottusTestCase):
         login = c.post('/api/token/', {'username': self.vendedor.username, 'password': 'clave-ficticia-solo-tests'})
         self.assertEqual(login.status_code, 200, login.data)
         c.credentials(HTTP_AUTHORIZATION='Bearer ' + login.data['access'])
-        self.assertEqual(c.get('/api/recibos-caja/').status_code, 200)
+        # Ventas y no recibos: desde 2026-12-07 cualquiera ve los recibos de sus ventas.
+        self.assertEqual(c.get('/api/ventas/').status_code, 200)
         self.permisos('vendedor', [])
-        self.assertEqual(c.get('/api/recibos-caja/').status_code, 403)
+        self.assertEqual(c.get('/api/ventas/').status_code, 403)
         self.vendedor.is_active = False
         self.vendedor.save()
-        self.assertEqual(c.get('/api/recibos-caja/').status_code, 401)
+        self.assertEqual(c.get('/api/ventas/').status_code, 401)
         self.assertEqual(c.post('/api/token/refresh/', {'refresh': login.data['refresh']}).status_code, 401)

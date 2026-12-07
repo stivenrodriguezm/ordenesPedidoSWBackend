@@ -10,6 +10,7 @@ class RecibosImpresosTests(LottusTestCase):
         self.admin = self.crear_usuario('admin_ri', role='administrador')
         self.vendedor = self.crear_usuario('vend_ri', role='vendedor', first_name='Ana', last_name='Ruiz', telefono='300 123 4567')
         self.otro = self.crear_usuario('vend_ri_otro', role='vendedor')
+        self.caja = self.crear_usuario('caja_ri', role='auxiliar')
         self.permisos('vendedor', ['VER_PROPIAS_VENTAS', 'ACCESO_RECIBOS', 'CREAR_RECIBO'])
         self.v = self.venta(self.vendedor)
         self.ajena = self.venta(self.otro)
@@ -38,35 +39,44 @@ class RecibosImpresosTests(LottusTestCase):
 
     def test_digitalizar_la_hoja_crea_el_recibo_con_su_numero(self):
         numero = self.imprimir(self.vendedor).data['numero']
-        r = self.crear_recibo(self.vendedor, id=numero, pagos=[{'metodo_pago': 'Efectivo', 'valor': '50'}, {'metodo_pago': 'Bold', 'valor': '30'}])
+        pagos = [{'metodo_pago': 'Efectivo', 'valor': '50'}, {'metodo_pago': 'Bold', 'valor': '30'}]
+        # El asesor que la llenó no la digitaliza: solo administrador o auxiliar.
+        r = self.crear_recibo(self.vendedor, id=numero, pagos=pagos)
+        self.assertEqual(r.status_code, 403)
+        self.assertIn('Solo administrador o auxiliar', r.data['error'])
+        self.assertEqual(ReciboImpreso.objects.get(pk=numero).estado, 'pendiente')
+        r = self.crear_recibo(self.caja, id=numero, pagos=pagos)
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual((r.data['id'], r.data['origen'], r.data['estado']), (numero, 'impreso', 'Parcial'))
         hoja = ReciboImpreso.objects.get(pk=numero)
-        self.assertEqual((hoja.estado, hoja.recibo_id, hoja.digitalizado_por), ('digitalizado', numero, self.vendedor))
+        self.assertEqual((hoja.estado, hoja.recibo_id, hoja.digitalizado_por), ('digitalizado', numero, self.caja))
         self.assertIsNotNone(hoja.digitalizado_en)
         # Ya digitalizada: el número no se repite y la hoja no se anula.
-        self.assertEqual(self.crear_recibo(self.vendedor, id=numero).status_code, 400)
+        self.assertEqual(self.crear_recibo(self.caja, id=numero).status_code, 400)
         self.assertEqual(self.anular(self.vendedor, numero).status_code, 400)
 
     def test_numero_de_la_serie_mal_digitado_o_anulado_se_rechaza(self):
-        r = self.crear_recibo(self.vendedor, id=10150)
+        r = self.crear_recibo(self.caja, id=10150)
         self.assertEqual(r.status_code, 400)
         self.assertIn('no es de un recibo impreso', r.data['error'])
         self.assertFalse(ReciboCaja.objects.filter(pk=10150).exists())
         numero = self.imprimir(self.vendedor).data['numero']
         self.assertEqual(self.anular(self.vendedor, numero).status_code, 200)
-        r = self.crear_recibo(self.vendedor, id=numero)
+        r = self.crear_recibo(self.caja, id=numero)
         self.assertEqual(r.status_code, 400)
         self.assertIn('fue anulado', r.data['error'])
-        # Los talonarios de papel (antes de la serie) siguen con su número.
-        r = self.crear_recibo(self.vendedor, id=4950)
+        # Los talonarios de papel (antes de la serie) siguen con su número, también solo por caja.
+        self.assertEqual(self.crear_recibo(self.vendedor, id=4950).status_code, 403)
+        r = self.crear_recibo(self.caja, id=4950)
         self.assertEqual((r.status_code, r.data['origen']), (201, 'papel'))
 
     def test_si_la_venta_no_sirve_la_hoja_sigue_por_digitalizar(self):
         numero = self.imprimir(self.vendedor).data['numero']
-        self.assertEqual(self.crear_recibo(self.vendedor, id=numero, venta=self.ajena.id).status_code, 404)
+        self.assertEqual(self.crear_recibo(self.caja, id=numero, venta=999999).status_code, 404)
         self.assertEqual(ReciboImpreso.objects.get(pk=numero).estado, 'pendiente')
-        # Otra persona con alcance sobre la venta también puede digitalizarla.
+        # Administrador y auxiliar digitalizan en cualquier venta, aunque sea ajena y ya entregada.
+        self.ajena.estado = 'entregado'
+        self.ajena.save(update_fields=['estado'])
         r = self.crear_recibo(self.admin, id=numero, venta=self.ajena.id)
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(ReciboImpreso.objects.get(pk=numero).digitalizado_por, self.admin)
@@ -75,7 +85,7 @@ class RecibosImpresosTests(LottusTestCase):
         mia = self.imprimir(self.vendedor).data['numero']
         ajena = self.imprimir(self.otro).data['numero']
         usada = self.imprimir(self.vendedor).data['numero']
-        self.crear_recibo(self.vendedor, id=usada)
+        self.crear_recibo(self.caja, id=usada)
         listar = lambda u, q='': [x['numero'] for x in self.api(u).get(f'/api/recibos-caja/impresos/{q}').data]
         self.assertEqual(listar(self.vendedor), [mia])
         self.assertEqual(listar(self.vendedor, '?estado=todos'), [usada, mia])
@@ -114,6 +124,9 @@ class RecibosImpresosTests(LottusTestCase):
         self.permisos('vendedor', ['VER_PROPIAS_VENTAS', 'ACCESO_RECIBOS'])
         self.assertEqual(self.imprimir(self.vendedor).status_code, 403)
         self.assertEqual(self.api(self.vendedor).get('/api/recibos-caja/impresos/').status_code, 200)
+        # Sin «Acceso a Recibos» cada quien ve solo sus hojas, aunque su rol vea todas las ventas.
+        marketing = self.crear_usuario('mkt_ri', role='marketing')
+        self.assertEqual(self.api(marketing).get('/api/recibos-caja/impresos/').data, [])
 
     def test_la_migracion_marca_digitales_solo_los_que_dio_la_serie(self):
         import importlib

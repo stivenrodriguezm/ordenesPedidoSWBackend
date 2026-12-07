@@ -3,7 +3,8 @@
 Un asesor pide una hoja de recibo en blanco: la plataforma le da el siguiente número de la
 serie de recibos (la misma de los digitales, desde 10100) y la deja a su nombre. La hoja
 (carta, con el recibo dos veces: original para el cliente y copia para Lottus) se imprime,
-se llena a mano y luego se digitaliza creando el recibo de caja con ese mismo número.
+se llena a mano y luego se digitaliza creando el recibo de caja con ese mismo número. Digitalizar
+lo hacen solo los roles administrador y auxiliar (`crear_recibo_caja`).
 
 - Un número desde 10100 escrito a mano solo se acepta si es de una hoja impresa por
   digitalizar; así un número mal digitado no se roba uno de la serie.
@@ -29,9 +30,11 @@ MAX_LISTADO = 200
 
 
 def impresos_visibles(request):
-    """Quien ve todas las ventas ve todas las hojas; el asesor, solo las suyas."""
+    """Quien ve los recibos de todas las ventas ve todas las hojas; los demás, solo las suyas."""
     qs = ReciboImpreso.objects.select_related('usuario', 'anulado_por')
-    return qs if ve_todas_las_ventas(request) else qs.filter(usuario=request.user)
+    if tiene_permiso_codigo(request, 'VER_RECIBOS') and ve_todas_las_ventas(request):
+        return qs
+    return qs.filter(usuario=request.user)
 
 
 def impreso_para_digitalizar(numero):
@@ -64,7 +67,7 @@ class _CreaOEditaRecibos(BasePermission):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, check_feature_permission('VER_RECIBOS')])
+@permission_classes([IsAuthenticated])
 def listar_recibos_impresos(request):
     """GET /api/recibos-caja/impresos/?estado=pendiente|digitalizado|anulado|todos (por defecto, pendiente)."""
     estado = request.query_params.get('estado') or ReciboImpreso.PENDIENTE

@@ -151,6 +151,30 @@ def ventas_visibles(request, queryset=None):
     return qs.filter(filtro_ventas_propias(request.user)).distinct()
 
 
+def es_venta_propia(user, venta):
+    """El usuario es el asesor principal de la venta o la comparte."""
+    return venta.vendedor_id == user.pk or venta.vendedores_compartidos.filter(pk=user.pk).exists()
+
+
+# (2026-12-07) Recibos de caja: cualquier usuario agrega recibos digitales a sus ventas, sin
+# permiso especial; los recibos en papel (hoja impresa o talonario) solo los digitalizan estos
+# roles, en cualquier venta.
+ROLES_DIGITALIZAN_RECIBOS = ('administrador', 'auxiliar')
+
+
+def digitaliza_recibos_en_papel(user):
+    return getattr(user, 'role', None) in ROLES_DIGITALIZAN_RECIBOS
+
+
+def ventas_con_recibos_visibles(request):
+    """Ventas cuyos recibos ve el usuario: con «Acceso a Recibos de Caja», su alcance de
+    ventas; sin él, solo las suyas (principal o compartida)."""
+    if tiene_permiso_codigo(request, 'VER_RECIBOS'):
+        return ventas_visibles(request)
+    from .models import Venta
+    return Venta.objects.filter(filtro_ventas_propias(request.user)).distinct()
+
+
 def clientes_visibles(request):
     """Clientes del alcance comercial: historial, calidad y descargas masivas.
 

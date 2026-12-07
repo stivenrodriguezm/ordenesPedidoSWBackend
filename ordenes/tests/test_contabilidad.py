@@ -22,7 +22,9 @@ class ContabilidadTests(LottusTestCase):
         self.assertEqual(self.api_conta.get('/api/ventas/').status_code, 200)
         self.assertEqual(self.api_conta.get('/api/recibos-caja/').status_code, 200)
         self.assertEqual(self.api_conta.get('/api/comprobantes-egreso/').status_code, 200)
-        self.assertEqual(self.api_conta.post('/api/recibos-caja/crear/', {}, format='json').status_code, 403)
+        # Recibos digitales solo en ventas propias, y contabilidad no vende (2026-12-07).
+        recibo = {'numero_automatico': True, 'venta': self.venta_a.pk, 'pagos': [{'metodo_pago': 'Bold', 'valor': '10'}]}
+        self.assertEqual(self.api_conta.post('/api/recibos-caja/crear/', recibo, format='json').status_code, 404)
         self.assertEqual(self.api_conta.post('/api/comprobantes-egreso/crear/', {}, format='json').status_code, 403)
         self.assertEqual(self.api_conta.put(f'/api/ventas/{self.venta_a.pk}/editar/', {}, format='json').status_code, 403)
         self.assertEqual(self.api_conta.post('/api/ventas/crear/', {}, format='json').status_code, 403)

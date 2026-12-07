@@ -4,7 +4,7 @@ from django.db.models import Q, Exists, OuterRef, Case, When, Value, IntegerFiel
 from rest_framework.exceptions import ValidationError
 from . import business_time
 from .models import Venta, ReciboCaja, PagoReciboCaja, ComprobanteEgreso
-from .permissions import ventas_visibles
+from .permissions import ventas_con_recibos_visibles, ventas_visibles
 
 
 FILTROS = {
@@ -220,7 +220,7 @@ def consultar_recibos_caja(request):
         )
     ).order_by('orden_estado', '-fecha', '-id')
 
-    recibos = recibos.filter(venta_id__in=ventas_visibles(request).values('pk'))
+    recibos = recibos.filter(venta_id__in=ventas_con_recibos_visibles(request).values('pk'))
 
     fecha_inicio = request.GET.get('fecha_inicio')
     fecha_fin = request.GET.get('fecha_fin')

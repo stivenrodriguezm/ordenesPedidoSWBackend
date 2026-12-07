@@ -72,7 +72,7 @@ class RecibosComprobantesTests(LottusTestCase):
         self.assertFalse(ReciboCaja.objects.filter(id=802).exists())
 
     def test_agregar_y_quitar_fotos_de_un_recibo(self):
-        rc = self.crear(self.vendedor, id=900).data
+        rc = self.crear(self.vendedor, numero_automatico=True).data
         r = self.api(self.vendedor).post(f"/api/recibos-caja/{rc['id']}/comprobantes/", {'comprobantes': [URL.format(2), URL.format(3)]}, format='json')
         self.assertEqual((r.status_code, len(r.data['comprobantes'])), (200, 2))
         # Recibo de una venta ajena: no lo encuentra.
@@ -98,10 +98,12 @@ class RecibosComprobantesTests(LottusTestCase):
         malo = SimpleUploadedFile('x.png', b'no es imagen', content_type='image/png')
         r = self.api(self.vendedor).post('/api/recibos-caja/comprobantes/subir/', {'imagen': malo}, format='multipart')
         self.assertEqual(r.status_code, 400)
-        # Sin crear ni editar recibos no se sube nada.
-        self.permisos('vendedor', ['VER_PROPIAS_VENTAS'])
-        r = self.api(self.vendedor).post('/api/recibos-caja/comprobantes/subir/', {'imagen': archivo}, format='multipart')
-        self.assertEqual(r.status_code, 403)
+        # (2026-12-07) Todo usuario crea recibos digitales en sus ventas: sube fotos sin permisos.
+        self.permisos('vendedor', [])
+        otra = SimpleUploadedFile('pantallazo.png', imagen(), content_type='image/png')
+        with mock.patch('paginaweb.cloudinary_client.upload_to_cloudinary', return_value=URL.format(8)):
+            r = self.api(self.vendedor).post('/api/recibos-caja/comprobantes/subir/', {'imagen': otra}, format='multipart')
+        self.assertEqual(r.status_code, 200)
 
     def test_compresion_de_transparencia_y_fotos_pequenas(self):
         datos = comprimir_comprobante(imagen('PNG', (400, 300), 'RGBA'))
