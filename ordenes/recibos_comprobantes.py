@@ -1,8 +1,10 @@
 """Recibos de caja (2026-10-28): número automático y fotos de los comprobantes de pago.
 
 - Número automático: serie propia desde 10100, de uno en uno, bajo bloqueo de su contador
-  (ConsecutivoDocumento 'recibo_caja_automatico'). Si un número ya se usó a mano, se salta.
-  Los recibos manuales siguen con el número que escribe el usuario.
+  (ConsecutivoDocumento 'recibo_caja_automatico'). Si un número ya se usó, se salta.
+  (2026-12-07) La misma serie numera los recibos digitales y las hojas en blanco que se
+  imprimen desde la plataforma (ReciboImpreso, ver recibos_impresos.py), así nunca chocan.
+  Los recibos de talonario siguen con el número que escribe el usuario.
 - Fotos: el cliente envía pantallazos o fotos del pago. El navegador ya las reduce antes de
   subirlas; aquí se vuelven a comprimir siempre (JPEG, lado mayor 2000 px) para que ninguna
   foto se rechace por tamaño, y se guardan en Cloudinary (carpeta recibos_caja/).
@@ -14,7 +16,7 @@ from django.conf import settings
 from django.utils import timezone
 from PIL import Image, ImageOps
 
-from .models import ConsecutivoDocumento, ReciboCaja
+from .models import ConsecutivoDocumento, ReciboCaja, ReciboImpreso
 from .servicios import siguiente_consecutivo
 
 SERIE_AUTOMATICA = 'recibo_caja_automatico'
@@ -29,11 +31,15 @@ class ComprobanteInvalido(Exception):
     pass
 
 
+def _numero_usado(numero):
+    return ReciboCaja.objects.filter(pk=numero).exists() or ReciboImpreso.objects.filter(pk=numero).exists()
+
+
 def siguiente_numero_automatico():
     """Toma el siguiente número de la serie automática (llamar dentro de una transacción)."""
     while True:
         numero = siguiente_consecutivo(SERIE_AUTOMATICA, PRIMER_NUMERO_AUTOMATICO)
-        if not ReciboCaja.objects.filter(pk=numero).exists():
+        if not _numero_usado(numero):
             return numero
 
 
@@ -41,7 +47,7 @@ def proximo_numero_automatico():
     """Vista previa del número que tomaría el próximo recibo automático (no lo reserva)."""
     contador = ConsecutivoDocumento.objects.filter(serie=SERIE_AUTOMATICA).first()
     numero = max((contador.ultimo + 1) if contador else 0, PRIMER_NUMERO_AUTOMATICO)
-    while ReciboCaja.objects.filter(pk=numero).exists():
+    while _numero_usado(numero):
         numero += 1
     return numero
 

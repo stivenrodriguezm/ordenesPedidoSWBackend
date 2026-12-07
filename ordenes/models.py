@@ -305,10 +305,44 @@ class Remision(models.Model):
     fecha = models.DateField(default=timezone.localdate)
 
 class ReciboCaja(models.Model):
+    # (2026-12-07) Cómo nació el recibo. Vacío solo en filas anteriores a este campo.
+    ORIGEN_DIGITAL = 'digital'   # creado en la plataforma con número automático, sin papel
+    ORIGEN_IMPRESO = 'impreso'   # hoja impresa desde la plataforma, llenada a mano y digitalizada
+    ORIGEN_PAPEL = 'papel'       # talonario físico anterior, con su número preimpreso
+    ORIGEN_CHOICES = [(ORIGEN_DIGITAL, 'Digital'), (ORIGEN_IMPRESO, 'Impreso'), (ORIGEN_PAPEL, 'Talonario de papel')]
+
     id = models.PositiveIntegerField(primary_key=True)
     venta = models.ForeignKey(Venta, on_delete=models.PROTECT, related_name='recibos')
     fecha = models.DateField(default=timezone.localdate, db_index=True)
     nota = models.TextField(blank=True, null=True)
+    origen = models.CharField(max_length=10, choices=ORIGEN_CHOICES, blank=True, default='')
+    creado_por = models.ForeignKey(CustomUser, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+
+
+class ReciboImpreso(models.Model):
+    """(2026-12-07) Recibo de caja en blanco que un asesor pide para imprimir y llenar a mano.
+    Toma su número de la misma serie de los recibos digitales (desde 10100), así nunca choca
+    con ellos, y queda a nombre de quien lo pidió. Al digitalizarlo, el recibo de caja se crea
+    con ese mismo número. No se borra: si la hoja se daña o no se usa, se anula con motivo."""
+    PENDIENTE, DIGITALIZADO, ANULADO = 'pendiente', 'digitalizado', 'anulado'
+    ESTADO_CHOICES = [(PENDIENTE, 'Por digitalizar'), (DIGITALIZADO, 'Digitalizado'), (ANULADO, 'Anulado')]
+
+    numero = models.PositiveIntegerField(primary_key=True)
+    usuario = models.ForeignKey(CustomUser, on_delete=models.PROTECT, related_name='recibos_impresos')
+    creado_en = models.DateTimeField(default=timezone.now, db_index=True)
+    estado = models.CharField(max_length=15, choices=ESTADO_CHOICES, default=PENDIENTE, db_index=True)
+    recibo = models.OneToOneField(ReciboCaja, on_delete=models.PROTECT, null=True, blank=True, related_name='impreso')
+    digitalizado_por = models.ForeignKey(CustomUser, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    digitalizado_en = models.DateTimeField(null=True, blank=True)
+    motivo_anulacion = models.TextField(blank=True, default='')
+    anulado_por = models.ForeignKey(CustomUser, on_delete=models.PROTECT, null=True, blank=True, related_name='+')
+    anulado_en = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-numero']
+
+    def __str__(self):
+        return f'RC impreso No. {self.numero}'
 
 class PagoReciboCaja(models.Model):
     """Una línea de pago dentro de un ReciboCaja — un recibo puede cubrirse con

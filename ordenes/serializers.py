@@ -13,8 +13,8 @@ from django.contrib.auth.password_validation import validate_password
 from django.core.exceptions import ValidationError as DjangoValidationError
 from .models import (
     CustomUser, Referencia, Proveedor, OrdenPedido, DetallePedido, Cliente, Venta, LineaVenta,
-    ObservacionVenta, ObservacionCliente, Remision, ReciboCaja, PagoReciboCaja, ComprobanteReciboCaja, Caja, ComprobanteEgreso,
-    ProveedorTela, PedidoTela, DetallePedidoTela, DireccionEntrega
+    ObservacionVenta, ObservacionCliente, Remision, ReciboCaja, ReciboImpreso, PagoReciboCaja, ComprobanteReciboCaja, Caja,
+    ComprobanteEgreso, ProveedorTela, PedidoTela, DetallePedidoTela, DireccionEntrega
 )
 
 TELEFONO_USUARIO_RE = re.compile(r'^\+?[\d ()-]{7,20}$')
@@ -595,6 +595,13 @@ class ComprobanteReciboCajaSerializer(serializers.ModelSerializer):
         return (u.first_name or u.username) if u else None
 
 
+def nombre_usuario(usuario):
+    """Nombre con el que se muestra a una persona en documentos y listados."""
+    if usuario is None:
+        return None
+    return usuario.get_full_name().strip() or usuario.first_name or usuario.username
+
+
 class ReciboCajaSerializer(serializers.ModelSerializer):
     vendedor_nombre = serializers.SerializerMethodField()
     pagos = PagoReciboCajaSerializer(many=True, read_only=True)
@@ -602,10 +609,15 @@ class ReciboCajaSerializer(serializers.ModelSerializer):
     valor = serializers.SerializerMethodField()
     metodo_pago = serializers.SerializerMethodField()
     estado = serializers.SerializerMethodField()
+    creado_por_nombre = serializers.SerializerMethodField()
 
     class Meta:
         model = ReciboCaja
-        fields = ['id', 'venta', 'fecha', 'nota', 'pagos', 'comprobantes', 'vendedor_nombre', 'valor', 'metodo_pago', 'estado']
+        fields = ['id', 'venta', 'fecha', 'nota', 'pagos', 'comprobantes', 'vendedor_nombre', 'valor', 'metodo_pago', 'estado',
+                  'origen', 'creado_por_nombre']
+
+    def get_creado_por_nombre(self, obj):
+        return nombre_usuario(obj.creado_por) if obj.creado_por_id else None
 
     def get_vendedor_nombre(self, obj):
         venta = obj.venta
@@ -641,6 +653,25 @@ class ReciboCajaSerializer(serializers.ModelSerializer):
         if 'Confirmado' in estados and len(pagos) > 1:
             return 'Parcial'
         return 'Pendiente'
+
+class ReciboImpresoSerializer(serializers.ModelSerializer):
+    """(2026-12-07) Hoja de recibo de caja en blanco, con su número y su asesor."""
+    usuario_nombre = serializers.SerializerMethodField()
+    usuario_telefono = serializers.CharField(source='usuario.telefono', read_only=True)
+    anulado_por_nombre = serializers.SerializerMethodField()
+
+    class Meta:
+        model = ReciboImpreso
+        fields = ['numero', 'estado', 'creado_en', 'usuario', 'usuario_nombre', 'usuario_telefono', 'recibo',
+                  'digitalizado_en', 'motivo_anulacion', 'anulado_por_nombre', 'anulado_en']
+        read_only_fields = fields
+
+    def get_usuario_nombre(self, obj):
+        return nombre_usuario(obj.usuario)
+
+    def get_anulado_por_nombre(self, obj):
+        return nombre_usuario(obj.anulado_por) if obj.anulado_por_id else None
+
 
 from django.db import transaction, IntegrityError
 

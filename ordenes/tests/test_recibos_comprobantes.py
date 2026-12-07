@@ -40,9 +40,11 @@ class RecibosComprobantesTests(LottusTestCase):
         r2 = self.crear(self.admin, numero_automatico=True, id=55)  # el id manual se ignora
         self.assertEqual((r1.status_code, r1.data['id']), (201, 10100))
         self.assertEqual((r2.status_code, r2.data['id']), (201, 10101))
-        # Los manuales siguen con su número; uno escrito a mano en la serie se salta.
+        # Los de talonario siguen con su número. (2026-12-07) Uno de la serie escrito a mano solo
+        # vale si es de una hoja impresa (test_recibos_impresos); si ya existe, la serie lo salta.
         self.assertEqual(self.crear(self.admin, id=4800).data['id'], 4800)
-        self.assertEqual(self.crear(self.admin, id=10102).status_code, 201)
+        self.assertEqual(self.crear(self.admin, id=10102).status_code, 400)
+        ReciboCaja.objects.create(id=10102, venta=self.v)
         self.assertEqual(self.api(self.admin).get('/api/recibos-caja/siguiente-numero/').data['numero'], 10103)
         self.assertEqual(self.crear(self.admin, numero_automatico=True).data['id'], 10103)
 

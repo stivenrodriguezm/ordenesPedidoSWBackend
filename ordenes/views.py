@@ -30,6 +30,7 @@ from .consultas_reportes import consultar_ventas, consultar_recibos_caja, consul
 from .recibos_comprobantes import (
     ComprobanteInvalido, proximo_numero_automatico, siguiente_numero_automatico, subir_comprobante, urls_validas,
 )
+from .recibos_impresos import impreso_para_digitalizar, marcar_digitalizado
 from .clientes_datos import filtrar_clientes
 from .servicios import (
     ErrorNegocio, a_decimal, auditar, formato_cop, idempotente, registrar_cierre_caja, registrar_movimiento_caja,
@@ -1717,6 +1718,8 @@ def crear_recibo_caja(request):
             return Response({"error": "El No. de recibo debe ser un número entero positivo."}, status=status.HTTP_400_BAD_REQUEST)
         if ReciboCaja.objects.filter(id=recibo_id).exists():
             return Response({"error": "Ya existe un recibo con ese número."}, status=status.HTTP_400_BAD_REQUEST)
+    # (2026-12-07) Un número de la serie escrito a mano debe ser de una hoja impresa por digitalizar.
+    impreso = None if automatico else impreso_para_digitalizar(recibo_id)
     try:
         fotos = urls_validas(data.get('comprobantes'))
     except ComprobanteInvalido as e:
@@ -1756,9 +1759,13 @@ def crear_recibo_caja(request):
 
     if automatico:
         recibo_id = siguiente_numero_automatico()
+    origen = ReciboCaja.ORIGEN_DIGITAL if automatico else ReciboCaja.ORIGEN_IMPRESO if impreso else ReciboCaja.ORIGEN_PAPEL
     recibo = ReciboCaja.objects.create(
-        id=recibo_id, venta=venta, fecha=fecha_creacion, nota=data.get('nota') or None
+        id=recibo_id, venta=venta, fecha=fecha_creacion, nota=data.get('nota') or None,
+        origen=origen, creado_por=request.user,
     )
+    if impreso:
+        marcar_digitalizado(impreso, recibo, request.user)
     for url in fotos:
         ComprobanteReciboCaja.objects.create(recibo=recibo, url=url, subido_por=request.user)
 

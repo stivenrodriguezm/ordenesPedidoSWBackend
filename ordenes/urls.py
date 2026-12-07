@@ -1,5 +1,5 @@
 from . import gestion_venta, productos_venta, oficina, coordinacion
-from . import anexos
+from . import anexos, recibos_impresos
 from .asistente import views as asistente_views
 from .asistente import automatizaciones_views as automatizaciones_ia
 from .asistente import academia_views
@@ -151,6 +151,9 @@ urlpatterns = [
     path('comprobantes-egreso/<int:id>/editar/', editar_comprobante_egreso, name='editar-comprobante-egreso'),
     path('recibos-caja/crear/', crear_recibo_caja, name='crear-recibo-caja'),
     path('recibos-caja/siguiente-numero/', siguiente_numero_recibo, name='siguiente-numero-recibo'),
+    path('recibos-caja/impresos/', recibos_impresos.listar_recibos_impresos, name='listar-recibos-impresos'),
+    path('recibos-caja/impresos/crear/', recibos_impresos.crear_recibo_impreso, name='crear-recibo-impreso'),
+    path('recibos-caja/impresos/<int:numero>/anular/', recibos_impresos.anular_recibo_impreso, name='anular-recibo-impreso'),
     path('recibos-caja/comprobantes/subir/', subir_comprobante_recibo, name='subir-comprobante-recibo'),
     path('recibos-caja/comprobantes/<int:comprobante_id>/', quitar_comprobante_recibo, name='quitar-comprobante-recibo'),
     path('recibos-caja/<int:recibo_id>/comprobantes/', agregar_comprobantes_recibo, name='agregar-comprobantes-recibo'),

@@ -89,7 +89,7 @@ class RecorridosPorRolTests(LottusTestCase):
         self.assertEqual((u_cliente.venta_id, u_cliente.disponibilidad), (venta.pk, 'cliente'))
         self.assertEqual((u_stock.venta_id, u_stock.disponibilidad), (None, 'exhibicion'))
 
-        r = self.api(self.aux).post('/api/recibos-caja/crear/', {'id': 15001, 'venta': venta.pk, 'pagos': [
+        r = self.api(self.aux).post('/api/recibos-caja/crear/', {'id': 9501, 'venta': venta.pk, 'pagos': [
             {'metodo_pago': 'Efectivo', 'valor': '300'}, {'metodo_pago': 'Bancolombia', 'valor': '200'}]}, format='json')
         self.assertEqual(r.status_code, 201, r.data)
         self.assertEqual(cuenta_principal().saldo, Decimal('300'))
@@ -146,11 +146,11 @@ class RecorridosPorRolTests(LottusTestCase):
         self.assertEqual(u3.disponibilidad, 'cliente')
 
         # Anulación de un cobro: solo el administrador (EDITAR_RECIBO) y deja el saldo como estaba.
-        r = self.api(self.aux).post('/api/recibos-caja/crear/', {'id': 15002, 'venta': venta.pk, 'pagos': [
+        r = self.api(self.aux).post('/api/recibos-caja/crear/', {'id': 9502, 'venta': venta.pk, 'pagos': [
             {'metodo_pago': 'Efectivo', 'valor': '400'}]}, format='json')
         self.assertEqual(r.status_code, 201, r.data)
-        self.assertEqual(self.api(self.aux).put('/api/recibos-caja/15002/anular/', {'motivo': 'Error de digitación'}, format='json').status_code, 403)
-        r = self.api(self.admin).put('/api/recibos-caja/15002/anular/', {'motivo': 'Error de digitación'}, format='json')
+        self.assertEqual(self.api(self.aux).put('/api/recibos-caja/9502/anular/', {'motivo': 'Error de digitación'}, format='json').status_code, 403)
+        r = self.api(self.admin).put('/api/recibos-caja/9502/anular/', {'motivo': 'Error de digitación'}, format='json')
         self.assertIn(r.status_code, (200, 201), r.data)
         venta.refresh_from_db()
         self.assertEqual(venta.saldo, Decimal('900'))

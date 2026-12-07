@@ -23,7 +23,7 @@ class AceptacionIntegralTests(LottusTestCase):
         self.factura = FacturaProveedor.objects.create(id_manual='ACEP-001', proveedor=self.proveedor(), valor='200', fecha_pago=date(2026, 12, 20))
 
     def test_jornada_cobro_mixto_reintento_pago_proveedor_y_cierre(self):
-        payload = {'id': 14001, 'venta': self.venta_ficticia.pk, 'pagos': [
+        payload = {'id': 9401, 'venta': self.venta_ficticia.pk, 'pagos': [
             {'metodo_pago': 'Efectivo', 'valor': '600'}, {'metodo_pago': 'Davivienda', 'valor': '400'}]}
         for _ in range(2):  # La respuesta original se perdió; reintento idéntico.
             r = self.caja_api.post('/api/recibos-caja/crear/', payload, format='json', HTTP_IDEMPOTENCY_KEY='acep-cobro-1')

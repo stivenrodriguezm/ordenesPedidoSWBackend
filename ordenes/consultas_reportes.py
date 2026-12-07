@@ -209,7 +209,7 @@ def consultar_recibos_caja(request):
     # OPTIMIZACIÓN: Cargar datos del cliente y priorizar los recibos con algún pago
     # pendiente primero — como estado/metodo_pago/valor ahora viven en PagoReciboCaja
     # (un recibo puede tener varias líneas), "pendiente" se resuelve con un Exists.
-    recibos = ReciboCaja.objects.select_related('venta__cliente', 'venta__vendedor').prefetch_related(
+    recibos = ReciboCaja.objects.select_related('venta__cliente', 'venta__vendedor', 'creado_por').prefetch_related(
         'venta__vendedores_compartidos', 'pagos', 'comprobantes__subido_por'
     ).annotate(
         tiene_pendiente=Exists(PagoReciboCaja.objects.filter(recibo=OuterRef('pk'), estado='Pendiente')),
