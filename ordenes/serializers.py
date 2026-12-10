@@ -142,9 +142,17 @@ class ReferenciaSerializer(serializers.ModelSerializer):
         from suministros.subcategorias import asignar
         subcategorias = validated_data.pop('subcategorias', None)
         with transaction.atomic():
+            antes = set(instance.subcategorias.values_list('pk', flat=True)) if instance else set()
             referencia = super().update(instance, validated_data) if instance else super().create(validated_data)
             if subcategorias is not None:
-                asignar(referencia, subcategorias)
+                finales = {s.pk for s in asignar(referencia, subcategorias)}
+                # (2026-12-10) Queda en la bitácora: el 2026-12-05 un guardado le dio a Qatar 132 sin rastro.
+                if finales != antes:
+                    from .servicios import auditar
+                    nombres = dict(referencia.subcategorias.values_list('pk', 'nombre'))
+                    auditar(self.context.get('request') and self.context['request'].user, 'referencia.subcategorias', referencia, {
+                        'agregadas': {str(pk): nombres.get(pk) for pk in sorted(finales - antes)},
+                        'quitadas': sorted(antes - finales), 'total': len(finales)})
         return referencia
 
     def create(self, validated_data):

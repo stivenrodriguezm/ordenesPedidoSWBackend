@@ -159,9 +159,14 @@ class AsignarYSepararTests(BaseSubcategorias):
         propia = nueva_ref.subcategorias.get()
         self.assertNotEqual(propia.pk, self.silla.pk)
         self.assertEqual((propia.nombre, propia.categoria_id), ('Silla', self.cat.pk))
-        # Guardar de nuevo con la suya no crea otra.
+        # (2026-12-10) Queda en la bitácora qué se le agregó y quién.
+        from ordenes.models import RegistroAuditoria
+        aud = RegistroAuditoria.objects.get(accion='referencia.subcategorias', objeto_id=str(nueva_ref.pk))
+        self.assertEqual((aud.usuario_id, aud.detalle['agregadas'], aud.detalle['quitadas']), (self.admin.pk, {str(propia.pk): 'Silla'}, []))
+        # Guardar de nuevo con la suya no crea otra ni deja otra entrada.
         self.c.patch(f'/api/referencias/{nueva_ref.pk}/', {'subcategorias': [propia.pk]}, format='json')
         self.assertEqual(list(nueva_ref.subcategorias.values_list('pk', flat=True)), [propia.pk])
+        self.assertEqual(RegistroAuditoria.objects.filter(accion='referencia.subcategorias').count(), 1)
 
     def test_la_migracion_separa_las_compartidas_y_lleva_lo_de_cada_referencia(self):
         import importlib

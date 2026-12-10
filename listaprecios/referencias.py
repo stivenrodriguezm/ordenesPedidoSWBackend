@@ -102,19 +102,40 @@ def crear_configuracion(referencia, subcategoria=None, **datos):
         raise ValidationError({'referencia': 'Esta referencia ya tiene una configuración. Actualiza la lista.'})
 
 
+def _reubicar_fichas_sueltas(actuales, subs):
+    """(2026-12-10) Una ficha cuya subcategoría ya no es de la referencia pasa, con sus costos, a la
+    subcategoría propia del mismo nombre y categoría que aún no tenga ficha. Si no hay, queda como
+    estaba: no sale en la lista y no estorba a las demás."""
+    from suministros.subcategorias import clave_subcategoria
+    ids = {s.pk for s in subs}
+    con_ficha = {v.subcategoria_id for v in actuales if v.subcategoria_id in ids}
+    libres = {}
+    for s in subs:
+        if s.pk not in con_ficha:
+            libres.setdefault(clave_subcategoria(s.categoria_id, s.nombre), s)
+    for v in actuales:
+        if v.subcategoria_id in ids or v.subcategoria is None:
+            continue
+        destino = libres.pop(clave_subcategoria(v.subcategoria.categoria_id, v.subcategoria.nombre), None)
+        if destino is not None:
+            VarianteProducto.objects.filter(pk=v.pk).update(subcategoria=destino, categoria_referencia_id=destino.categoria_id)
+            v.subcategoria_id = destino.pk
+
+
 @transaction.atomic
 def sincronizar_subcategorias(linea, subcategoria=None):
     """Una ficha de costos por tipo asignado; nunca modifica el catálogo maestro.
 
-    Con `subcategoria` (el «Agregar costos» de una fila) crea solo esa ficha; sin ella, todas."""
+    Con `subcategoria` (el «Agregar costos» de una fila) crea solo esa ficha; sin ella, todas.
+    Las fichas de subcategorías que la referencia ya no tiene no bloquean (2026-12-10): antes una
+    sola así impedía poner precios en toda la referencia (Pisa y Qatar)."""
     LineaProducto.objects.select_for_update().get(pk=linea.pk)
     if not linea.referencia_id:
         raise ValidationError('Esta configuración no está vinculada a una referencia.')
-    actuales = list(VarianteProducto.objects.filter(linea_id=linea.pk))
+    actuales = list(VarianteProducto.objects.filter(linea_id=linea.pk).select_related('subcategoria'))
     subs = list(linea.referencia.subcategorias.select_related('categoria').order_by('categoria__nombre', 'nombre', 'pk'))
     ids = {s.pk for s in subs}
-    if any(v.subcategoria_id not in ids for v in actuales):
-        raise ValidationError('Hay precios de subcategorías retiradas de la referencia. Revisa su clasificación antes de continuar.')
+    _reubicar_fichas_sueltas(actuales, subs)
     if subcategoria is not None:
         if subcategoria not in ids:
             raise ValidationError({'subcategoria': 'Esta subcategoría no pertenece a la referencia.'})

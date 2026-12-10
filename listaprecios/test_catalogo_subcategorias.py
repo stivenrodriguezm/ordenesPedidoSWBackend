@@ -198,3 +198,28 @@ class CatalogoSubcategoriasTests(LottusTestCase):
         self.assertTrue(self.producto.publicado)
         publico = self.c.get('/api/listaprecios/catalogo/', {'q': 'Valencia'}).data
         self.assertIn(self.producto.pk, {v['id'] for l in publico for v in l['variantes']})
+
+    def test_una_ficha_de_otra_referencia_no_bloquea_los_precios(self):
+        """(2026-12-10, Pisa y Qatar) Una ficha con la subcategoría de otra referencia impedía
+        «Agregar costos» en todas las filas. Ahora pasa a la propia del mismo nombre o queda aparte."""
+        from .referencias import sincronizar_subcategorias
+        otra = self.referencia(self.proveedor('Otro taller'), 'Qatar')
+        ajena_mesa = Subcategoria.objects.create(categoria=self.cat, nombre='Mesa de centro')
+        ajena_suelta = Subcategoria.objects.create(categoria=self.cat, nombre='Mesa de 10p.')
+        otra.subcategorias.add(ajena_mesa, ajena_suelta)
+        con_costos = VarianteProducto.objects.create(linea=self.linea, subcategoria=ajena_mesa, nombre='Mesa de centro', costo_base=350000)
+        suelta = VarianteProducto.objects.create(linea=self.linea, subcategoria=ajena_suelta, nombre='Mesa de 10p.', costo_base=0)
+        propia_mesa = Subcategoria.objects.create(categoria=self.cat, nombre='Mesa de Centro')
+        banca = Subcategoria.objects.create(categoria=self.cat, nombre='Banca')
+        self.ref.subcategorias.add(propia_mesa, banca)
+
+        nuevas = sincronizar_subcategorias(self.linea, banca.pk)
+
+        self.assertEqual([v.subcategoria_id for v in nuevas], [banca.pk])
+        con_costos.refresh_from_db()
+        self.assertEqual((con_costos.subcategoria_id, con_costos.costo_base), (propia_mesa.pk, 350000))
+        suelta.refresh_from_db()
+        self.assertEqual(suelta.subcategoria_id, ajena_suelta.pk)  # sin gemela propia: queda aparte
+        self.assertEqual(self.linea.variantes.filter(subcategoria=propia_mesa).count(), 1)
+        sincronizar_subcategorias(self.linea)  # todas: no duplica la que se reubicó
+        self.assertEqual(self.linea.variantes.filter(subcategoria=propia_mesa).count(), 1)
